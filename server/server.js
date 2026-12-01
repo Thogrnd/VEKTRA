@@ -605,6 +605,17 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     else if (p.status === 'Ferdig') ny = 'Pågår';
     if (ny !== p.status) db.prepare('UPDATE prosjekter SET status = ? WHERE id = ?').run(ny, pid);
   }
+  // Når noen ikke lenger hører til gruppa (elev flyttet, slettet, eller lærer uten tilgang), blir «Ansvarlig»
+  // stående tom i prosjektene og oppgavene der, til noen andre velges. gruppe = null: i alle grupper.
+  function fjernAnsvar(brukerId, gruppe = null) {
+    if (gruppe) {
+      db.prepare('UPDATE prosjekter SET ansvarlig = NULL WHERE ansvarlig = ? AND gruppe_id = ?').run(brukerId, gruppe);
+      db.prepare('UPDATE oppgaver SET ansvarlig = NULL WHERE ansvarlig = ? AND prosjekt_id IN (SELECT id FROM prosjekter WHERE gruppe_id = ?)').run(brukerId, gruppe);
+    } else {
+      db.prepare('UPDATE prosjekter SET ansvarlig = NULL WHERE ansvarlig = ?').run(brukerId);
+      db.prepare('UPDATE oppgaver SET ansvarlig = NULL WHERE ansvarlig = ?').run(brukerId);
+    }
+  }
   rute('GET', '/api/prosjekter', ({ meg }) => {
     let liste = db.prepare('SELECT * FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, p));
     const ider = liste.map(p => p.id);
@@ -742,6 +753,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       status = b.status;
     }
     db.prepare('UPDATE brukere SET navn = ?, klasse_id = ?, stamklasse_id = ?, status = ? WHERE id = ?').run(navn, klasseId, stamklasse, status, e.id);
+    if (e.klasse_id && e.klasse_id !== klasseId) fjernAnsvar(e.id, e.klasse_id);   // flyttet: ansvar i den gamle gruppa blir tomt
     if (status === 'stengt') A.slettAlleOkter(db, e.id);
     return brukerUt(hentElev(e.id));
   });
@@ -793,6 +805,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
           + db.prepare('SELECT COUNT(*) AS n FROM elevbilder WHERE elev_id = ?').get(e.id).n;
         A.slettAlleOkter(db, e.id);
         db.prepare('DELETE FROM regler WHERE a = ? OR b = ?').run(e.id, e.id);
+        fjernAnsvar(e.id);
         if (!igjen) { db.prepare('DELETE FROM brukere WHERE id = ?').run(e.id); slettet.push('konto'); }
         else {
           // kontoen slettes, men innholdet som er tatt vare på, står fortsatt med navnet
@@ -841,6 +854,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       db.prepare('DELETE FROM laerer_klasser WHERE laerer_id = ?').run(l.id);
       const inn = db.prepare('INSERT INTO laerer_klasser (laerer_id, klasse_id) VALUES (?, ?)');
       klasser.forEach(k => inn.run(l.id, k));
+      // grupper læreren ikke lenger har tilgang til: ansvaret der blir tomt
+      for (const g of db.prepare('SELECT DISTINCT gruppe_id FROM prosjekter').all().map(x => x.gruppe_id)) if (!klasser.includes(g)) fjernAnsvar(l.id, g);
     });
     return { ok: true, klasser };
   });
@@ -864,6 +879,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     krevAdmin(meg);
     const l = db.prepare("SELECT * FROM brukere WHERE id = ? AND rolle = 'laerer'").get(p.id) || feil(404, 'Fant ikke læreren.');
     A.slettAlleOkter(db, l.id);
+    fjernAnsvar(l.id);
     db.prepare('DELETE FROM brukere WHERE id = ?').run(l.id);   // tilgang til klasser og økter slettes automatisk
     return { ok: true };
   });

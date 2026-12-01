@@ -117,7 +117,7 @@ async function redigerProsjekt(p) {
     ],
     etter: (f) => {
       koblAnsvarlig(f, f.gruppeId, (g) => g);
-      f.insertAdjacentHTML('afterbegin', '<p class="smaa" style="margin:-6px 0 12px;line-height:1.5">Alle elevene i gruppa ser prosjektet og kan lage og endre oppgaver. Flyttes en elev til en annen gruppe, følger tilgangen med.</p>');
+      f.insertAdjacentHTML('afterbegin', '<p class="smaa" style="margin:-6px 0 12px;line-height:1.5">Alle elevene i gruppa ser prosjektet og kan lage og endre oppgaver. Flyttes en elev til en annen gruppe, følger tilgangen med, og ansvaret eleven hadde her blir stående tomt til du velger en ny.</p>');
     }
   });
   if (!r) return;

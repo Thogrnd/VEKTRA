@@ -536,8 +536,12 @@ test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen f
   // elev kan ikke endre eller slette prosjektet
   assert.equal((await a.k.put('/api/prosjekter/' + p.id, { navn: 'Hei' })).status, 403);
   assert.equal((await a.k.del('/api/prosjekter/' + p.id)).status, 403);
-  // flytt Anna til gruppe B: hun mister prosjektet, Bjarne... fortsatt ikke
+  // flytt Anna til gruppe B: hun mister prosjektet, og ansvaret hennes i gruppe A blir tomt
+  const o2 = (await admin.post('/api/oppgaver', { prosjektId: p.id, tittel: 'Annas oppgave', ansvarlig: a.id })).data;
   await admin.patch(`/api/elever/${a.id}`, { klasseId: gB.id });
+  const etter = (await admin.get('/api/prosjekter')).data;
+  assert.equal(etter.prosjekter.find(x => x.id === p.id).ansvarlig, '');
+  assert.equal(etter.oppgaver.find(x => x.id === o2.id).ansvarlig, '');
   assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter.length, 0);
   assert.equal((await a.k.put('/api/oppgaver/' + o.id, { kolonne: 'gjore' })).status, 404);
   // flytt Bjarne til gruppe A: han får prosjektet
