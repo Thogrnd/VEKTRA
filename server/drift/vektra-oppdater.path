@@ -1,0 +1,9 @@
+[Unit]
+Description=VEKTRA – ser etter ønske om oppdatering fra Admin-siden
+
+[Path]
+PathExists=/var/lib/vektra/oppdater-na
+Unit=vektra-oppdater.service
+
+[Install]
+WantedBy=multi-user.target

@@ -31,7 +31,8 @@ function klient() {
 }
 
 test.before(async () => {
-  ({ server, db } = lagServer({ dataMappe }));
+  ({ server, db } = lagServer({ dataMappe, github: async (sha) => ({ siste: { sha: 'b'.repeat(40), melding: 'Ny ting', dato: '2026-12-01T20:00:00Z' },
+    nye: [{ sha: 'b'.repeat(40), melding: 'Ny ting', dato: '2026-12-01T20:00:00Z' }], antall: 1, fra: sha }) }));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -204,4 +205,24 @@ test('nettleserversjonen serveres med streng sikkerhetsregel', async () => {
   }
   assert.equal((await fetch(base + '/../main.js')).status, 404);
   assert.equal((await fetch(base + '/core.js')).status, 404);
+});
+
+test('oppdateringer: bare admin, og knappen legger en lapp til vakt-tjenesten', async () => {
+  fs.writeFileSync(path.join(dataMappe, 'versjon.json'), JSON.stringify({ sha: 'a'.repeat(40), melding: 'Gammel', dato: '2026-12-01T18:00:00Z' }));
+  assert.equal((await fremmed.get('/api/admin/oppdatering')).status, 401);
+  assert.equal((await elev1.get('/api/admin/oppdatering')).status, 403);
+  const kari = klient();
+  await kari.post('/api/logginn', { epost: 'kari@test.no', passord: 'karis-passord' });
+  assert.equal((await kari.get('/api/admin/oppdatering')).status, 403);
+  assert.equal((await kari.post('/api/admin/oppdatering')).status, 403);
+  assert.equal(fs.existsSync(path.join(dataMappe, 'oppdater-na')), false);
+  const r = await admin.get('/api/admin/oppdatering');
+  assert.equal(r.status, 200);
+  assert.equal(r.data.kjorer.melding, 'Gammel');
+  assert.equal(r.data.github.fra, 'a'.repeat(40));
+  assert.equal(r.data.github.nye.length, 1);
+  assert.equal((await admin.post('/api/admin/oppdatering')).status, 200);
+  assert.equal(fs.existsSync(path.join(dataMappe, 'oppdater-na')), true);
+  assert.equal((await admin.get('/api/admin/oppdatering')).data.venter, true);
+  assert.equal((await fremmed.get('/api/status')).data.bygg, 'aaaaaaa');
 });

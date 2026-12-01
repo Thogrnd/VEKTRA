@@ -24,10 +24,25 @@ const MEDIA = {                                   // tillatte filtyper og størs
   'video/quicktime': { type: 'video', ext: 'mov', maks: 600e6 }
 };
 
+/* Hva er nytt på GitHub (grenen v2) siden versjonen som kjører? Åpent repo, ingen innlogging. */
+const GITHUB = 'https://api.github.com/repos/Thogrnd/VEKTRA';
+const GREN = process.env.VEKTRA_GREN || 'v2';
+async function hentFraGithub(sha) {
+  const h = { 'User-Agent': 'VEKTRA-server', Accept: 'application/vnd.github+json' };
+  const hent = async (url) => { const r = await fetch(url, { headers: h, signal: AbortSignal.timeout(8000) }); if (!r.ok) throw new Error('GitHub ' + r.status); return r.json(); };
+  const commit = (c) => ({ sha: c.sha, melding: String(c.commit.message).split('\n')[0], dato: c.commit.committer?.date || c.commit.author?.date });
+  if (sha) {
+    const d = await hent(`${GITHUB}/compare/${sha}...${GREN}`);
+    return { siste: d.commits.length ? commit(d.commits[d.commits.length - 1]) : null, nye: d.commits.map(commit).reverse(), antall: d.ahead_by };
+  }
+  const d = await hent(`${GITHUB}/commits/${GREN}`);
+  return { siste: commit(d), nye: [], antall: null };
+}
+
 class Feil extends Error { constructor(kode, melding) { super(melding); this.kode = kode; } }
 const feil = (kode, melding) => { throw new Feil(kode, melding); };
 
-function lagServer({ dataMappe }) {
+function lagServer({ dataMappe, github = hentFraGithub }) {
   const db = apneDb(dataMappe);
   const mediaMappe = path.join(dataMappe, 'media');
   fs.mkdirSync(mediaMappe, { recursive: true });
@@ -116,7 +131,34 @@ function lagServer({ dataMappe }) {
   };
 
   /* --- åpne ruter --- */
-  rute('GET', '/api/status', () => ({ ok: true, navn: 'VEKTRA-server', versjon: VERSJON }), { apen: true });
+  rute('GET', '/api/status', () => ({ ok: true, navn: 'VEKTRA-server', versjon: VERSJON, bygg: (lesJsonFil('versjon.json')?.sha || '').slice(0, 7) }), { apen: true });
+
+  /* --- oppdateringer (admin) --- */
+  // Serveren oppdaterer seg ikke selv: den legger en lapp (oppdater-na) i datamappa,
+  // og vakt-tjenesten vektra-oppdater.path kjører vektra-oppdater som root.
+  function lesJsonFil(navn) { try { return JSON.parse(fs.readFileSync(path.join(dataMappe, navn), 'utf8')); } catch { return null; } }
+  let githubMellomlager = { tid: 0, sha: '', svar: null };
+  rute('GET', '/api/admin/oppdatering', async ({ meg }) => {
+    krevAdmin(meg);
+    const kjorer = lesJsonFil('versjon.json');
+    const status = lesJsonFil('oppdatering.json');
+    let github = null, githubFeil = '';
+    const naa = Date.now();
+    if (githubMellomlager.svar && githubMellomlager.sha === (kjorer?.sha || '') && naa - githubMellomlager.tid < 60000) github = githubMellomlager.svar;
+    else {
+      try { github = await hentGithub(kjorer?.sha); githubMellomlager = { tid: naa, sha: kjorer?.sha || '', svar: github }; }
+      catch (e) { githubFeil = 'Fikk ikke sjekket GitHub akkurat nå. Prøv igjen om litt.'; }
+    }
+    return { kjorer, status, venter: fs.existsSync(path.join(dataMappe, 'oppdater-na')), github, githubFeil };
+  });
+  rute('POST', '/api/admin/oppdatering', ({ meg }) => {
+    krevAdmin(meg);
+    const status = lesJsonFil('oppdatering.json');
+    if (status?.status === 'oppdaterer' && Date.now() - new Date(status.tid) < 120000) feil(409, 'En oppdatering pågår allerede.');
+    fs.writeFileSync(path.join(dataMappe, 'oppdater-na'), new Date().toISOString());
+    return { ok: true, melding: 'Oppdateringen er startet. VEKTRA starter på nytt om noen sekunder.' };
+  });
+  async function hentGithub(sha) { return github(sha); }
 
   rute('POST', '/api/registrer', async ({ req }) => {
     const ip = klientIp(req);

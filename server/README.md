@@ -23,7 +23,8 @@ curl -fsSL https://raw.githubusercontent.com/Thogrnd/VEKTRA/v2/server/installer.
 sudo bash installer.sh
 sudo vektra-admin ny-admin "Ditt navn" din@epost.no
 ```
-Senere oppdateringer: `sudo vektra-oppdater`. Loggen: `journalctl -u vektra -n 50`.
+Senere oppdateringer: **Admin → Oppdateringer → Oppdater nå** i nettleseren, eller `sudo vektra-oppdater` på serveren.
+Knappen legger lappen `oppdater-na` i datamappa; vakt-tjenesten `vektra-oppdater.path` kjører da `vektra-oppdater` (filene ligger i `drift/`). VEKTRA-tjenesten selv får ingen administratorrettigheter. Loggen: `journalctl -u vektra -n 50`.
 Koden ligger i `/opt/vektra` og dataene i `/var/lib/vektra`.
 
 ## Kjøre lokalt

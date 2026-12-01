@@ -82,18 +82,17 @@ cat > /usr/local/bin/vektra-admin <<EOF
 # Eksempel: sudo vektra-admin ny-admin "Navn" epost@skole.no
 cd /tmp && exec sudo -u vektra VEKTRA_DATA=$DATA $NODE --disable-warning=ExperimentalWarning $KODE/server/admin.js "\$@"
 EOF
-cat > /usr/local/bin/vektra-oppdater <<EOF
-#!/usr/bin/env bash
-# Henter nyeste kode fra GitHub og starter VEKTRA på nytt. Dataene blir liggende.
-set -e
-[ "\$(id -u)" -eq 0 ] || { echo "Kjør med sudo:  sudo vektra-oppdater"; exit 1; }
-git -C $KODE fetch --depth 1 origin $GREN
-git -C $KODE checkout -q -B $GREN FETCH_HEAD
-systemctl restart vektra
-sleep 2
-systemctl is-active --quiet vektra && echo "VEKTRA er oppdatert: \$(git -C $KODE log -1 --format='%h %s')" || { echo "VEKTRA startet ikke. Se: journalctl -u vektra -n 50"; exit 1; }
-EOF
-chmod 755 /usr/local/bin/vektra-admin /usr/local/bin/vektra-oppdater
+chmod 755 /usr/local/bin/vektra-admin
+install -m 755 "$KODE/server/drift/vektra-oppdater.sh" /usr/local/bin/vektra-oppdater
+gronn "OK"
+
+steg "Setter opp knappen Admin → Oppdateringer (vakt-tjenesten vektra-oppdater.path)"
+install -m 644 "$KODE/server/drift/vektra-oppdater.service" "$KODE/server/drift/vektra-oppdater.path" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now vektra-oppdater.path >/dev/null 2>&1
+"$NODE" -e 'const [,s,m,d]=process.argv;process.stdout.write(JSON.stringify({sha:s,melding:m,dato:d}))' \
+  "$(git -C "$KODE" rev-parse HEAD)" "$(git -C "$KODE" log -1 --format=%s)" "$(git -C "$KODE" log -1 --format=%cI)" > "$DATA/versjon.json"
+chmod 644 "$DATA/versjon.json"
 gronn "OK"
 
 steg "Sjekker at VEKTRA svarer"
