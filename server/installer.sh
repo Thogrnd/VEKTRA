@@ -84,7 +84,17 @@ cd /tmp && exec sudo -u vektra VEKTRA_DATA=$DATA $NODE --disable-warning=Experim
 EOF
 chmod 755 /usr/local/bin/vektra-admin
 install -m 755 "$KODE/server/drift/vektra-oppdater.sh" /usr/local/bin/vektra-oppdater
+install -m 755 "$KODE/server/drift/vektra-kopi.sh" /usr/local/bin/vektra-kopi
+install -m 755 "$KODE/server/drift/vektra-usb.sh" /usr/local/bin/vektra-usb
 gronn "OK"
+
+steg "Setter opp sikkerhetskopi hver natt kl. 02 (vektra-kopi.timer)"
+command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null
+install -d -m 700 /var/lib/vektra-kopi
+install -m 644 "$KODE/server/drift/vektra-kopi.service" "$KODE/server/drift/vektra-kopi.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now vektra-kopi.timer >/dev/null 2>&1
+gronn "OK – USB-disken settes opp med:  sudo vektra-usb"
 
 steg "Setter opp knappen Admin → Oppdateringer (vakt-tjenesten vektra-oppdater.path)"
 install -m 644 "$KODE/server/drift/vektra-oppdater.service" "$KODE/server/drift/vektra-oppdater.path" /etc/systemd/system/

@@ -142,3 +142,14 @@ body{background-attachment:fixed}
 .ut-pil.v{left:1.5vw}.ut-pil.h{right:1.5vw}
 .ut-pres.mus .ut-pil{opacity:1}
 .ut-pres:not(.mus) .ut-teller button{opacity:.35}
+
+/* Admin → Server */
+.sv-stolpe{height:14px;border-radius:8px;background:var(--felt);border:1px solid var(--line);overflow:hidden}
+.sv-stolpe div{height:100%;border-radius:8px}
+.sv-tall{display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;gap:10px;flex-wrap:wrap}
+.sv-tall b{font-size:22px}
+.sv-anslag{display:flex;gap:34px}
+.sv-anslag b{display:block;font-size:30px;font-weight:800}
+.sv-varsel{display:flex;gap:10px;align-items:center;padding:6px 0;font-size:13.5px}
+.sv-kode{background:var(--felt);border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin:10px 0 0;font-family:Consolas,"Cascadia Mono",monospace;color:var(--cyan);user-select:all}
+.mi .tall.varsel{background:var(--orange)}

@@ -224,6 +224,7 @@ const SIDER = {
   klasser: { navn: 'Klasser og elever', vis: erLaerer, tegn: () => visKlasser() },
   utstilling: { navn: 'Utstilling', vis: erLaerer, tegn: () => visUtstillinger() },
   laerere: { navn: 'Lærere', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
+  server: { navn: 'Server', vis: () => meg.rolle === 'admin', tegn: () => visServer() },
   innstillinger: { navn: 'Innstillinger', vis: () => meg.rolle === 'admin', tegn: () => visInnstillinger() },
   oppdateringer: { navn: 'Oppdateringer', vis: () => meg.rolle === 'admin', tegn: () => visOppdateringer() },
   konto: { navn: 'Min konto', vis: () => true, tegn: () => visKonto() }
@@ -232,14 +233,19 @@ const SIDER = {
 const MODULER = [
   { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser', 'utstilling'] },
   { id: 'elevmappe', navn: 'Elevmappe', ikon: 'bok', sider: ['oversikt', 'loggbok'] },
-  { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'innstillinger', 'oppdateringer'] }
+  { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'server', 'oppdateringer', 'innstillinger'] }
 ];
 let lukkede = new Set();
 try { lukkede = new Set(JSON.parse(localStorage.getItem('vektra.lukkede') || '[]')); } catch {}
 async function tegnMeny() {
   let venter = 0;
   if (erLaerer()) venter = (await prov(() => hent('/elever?status=venter')) || []).length;
-  const tall = (id) => id === 'laerer' && venter ? `<span class="tall" title="Elever som venter på godkjenning">${venter}</span>` : '';
+  // admin: varsel om lagring/sikkerhetskopi
+  let varsler = [];
+  if (meg.rolle === 'admin') varsler = (await hent('/admin/server').catch(() => null))?.varsler?.filter(v => v.niva === 'hoy') || [];
+  if (varsler.length && !tegnMeny.varslet) { tegnMeny.varslet = true; toast(`Server: ${varsler[0].tekst}${varsler.length > 1 ? ` (+${varsler.length - 1} til)` : ''} Se Admin → Server.`, true); }
+  const tall = (id) => id === 'laerer' && venter ? `<span class="tall" title="Elever som venter på godkjenning">${venter}</span>`
+    : id === 'admin' && varsler.length ? `<span class="tall varsel" title="${esc(varsler.map(v => v.tekst).join(' '))}">!</span>` : '';
   const pil = '<svg class="pil" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
   const moduler = MODULER.map(m => ({ ...m, sider: m.sider.filter(id => SIDER[id].vis()) })).filter(m => m.sider.length);
   $('#nav').innerHTML = `<div class="seksjon">Moduler</div>` +
@@ -627,9 +633,12 @@ async function visOppdateringer() {
   const statusHtml = s ? `<div class="smaa" style="margin-top:10px">Siste oppdatering: ${s.status === 'ok' ? st('OK', 'ok') : s.status === 'feil' ? st('Feilet', 'hoy') : st('Pågår', 'pa')} ${esc(s.melding)} · ${tidTekst(s.tid)}</div>` : '';
   $('#innhold').innerHTML = sidehode('Oppdateringer', 'Hent nye versjoner av VEKTRA fra GitHub til serveren. Dataene (kontoer, logger, bilder) blir liggende.',
     `<button class="btn sek" id="sjekk">Sjekk på nytt</button>`) + `<div class="grid">` +
-    kort('Versjon på serveren', k ? `<div class="stor" style="font-size:22px">${esc(k.melding)}</div>
+    kort('Versjon på serveren', (k ? `<div class="stor" style="font-size:22px">${esc(k.melding)}</div>
       <div class="smaa" style="margin-top:6px">Versjon ${esc(k.sha.slice(0, 7))} · lagt ut ${tidTekst(k.dato)}</div>${statusHtml}`
-      : `<div class="tom">Ukjent versjon. Kjør installasjonsskriptet på nytt én gang, så vises den her.</div>${statusHtml}`, 's6') +
+      : `<div class="tom">Ukjent versjon. Kjør installasjonsskriptet på nytt én gang, så vises den her.</div>${statusHtml}`) +
+      (r.forrige?.sha ? `<div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)"><div class="smaa">Forrige versjon: <b>${esc(r.forrige.melding || r.forrige.sha.slice(0, 7))}</b></div>
+        <div class="w-knapper" style="justify-content:flex-start;margin-top:8px"><button class="btn sek liten" id="tilbake" ${r.venter ? 'disabled' : ''}>↶ Gå tilbake til forrige versjon</button></div>
+        <div class="smaa" style="margin-top:6px">Bruk denne hvis noe ikke virker etter en oppdatering. Dataene blir liggende.</div></div>` : ''), 's6') +
     kort('Nytt på GitHub', r.githubFeil ? `<div class="tom">${esc(r.githubFeil)}</div>`
       : oppdatert ? `<div class="tom">${st('Oppdatert', 'ok')}<br>Serveren har den nyeste versjonen.</div>`
       : `${nye.length ? `<div class="smaa" style="margin-bottom:8px">${nye.length === 1 ? '1 endring' : nye.length + ' endringer'} er klare:</div>
@@ -639,11 +648,12 @@ async function visOppdateringer() {
         <div class="w-knapper" style="justify-content:flex-start;margin-top:14px"><button class="btn" id="oppdater" ${r.venter ? 'disabled' : ''}>${r.venter ? 'Venter på oppdatering …' : 'Oppdater nå'}</button></div>
         <div class="smaa" style="margin-top:8px">VEKTRA starter på nytt. Det tar omtrent 5–10 sekunder, og de som er inne, blir ikke logget ut.</div>`, 's6') + `</div>`;
   $('#sjekk').onclick = () => visOppdateringer();
-  const knapp = $('#oppdater');
-  if (knapp) knapp.onclick = async () => {
-    if (!await bekreft('VEKTRA henter den nye versjonen og starter på nytt. Det tar noen sekunder.', { ja: 'Oppdater nå', tittel: 'Oppdatere VEKTRA?' })) return;
-    if (!await prov(() => post('/admin/oppdatering'))) return;
-    knapp.disabled = true; knapp.textContent = 'Oppdaterer …';
+  const kjor = async (tilbake, knapp) => {
+    const spm = tilbake ? ['VEKTRA går tilbake til versjonen før siste oppdatering og starter på nytt. Dataene blir liggende.', 'Gå tilbake', 'Gå tilbake til forrige versjon?']
+      : ['VEKTRA henter den nye versjonen og starter på nytt. Det tar noen sekunder.', 'Oppdater nå', 'Oppdatere VEKTRA?'];
+    if (!await bekreft(spm[0], { ja: spm[1], tittel: spm[2] })) return;
+    if (!await prov(() => post('/admin/oppdatering', { tilbake }))) return;
+    knapp.disabled = true; knapp.textContent = tilbake ? 'Går tilbake …' : 'Oppdaterer …';
     const klikk = Date.now() - 5000;   // litt slingringsmonn for klokka på serveren
     for (let i = 0; i < 45; i++) {
       await new Promise(ok => setTimeout(ok, 2000));
@@ -651,11 +661,15 @@ async function visOppdateringer() {
       const ferdig = ny && !ny.venter && ny.status && new Date(ny.status.tid).getTime() > klikk && ny.status.status !== 'oppdaterer';
       if (ferdig) {
         if (ny.status?.status === 'feil') { toast(ny.status.melding, true); visOppdateringer(); return; }
-        toast('VEKTRA er oppdatert. Siden lastes inn på nytt.'); setTimeout(() => location.reload(), 1200); return;
+        toast(tilbake ? 'VEKTRA er tilbake på forrige versjon. Siden lastes inn på nytt.' : 'VEKTRA er oppdatert. Siden lastes inn på nytt.'); setTimeout(() => location.reload(), 1200); return;
       }
     }
-    toast('Oppdateringen tar lang tid. Sjekk at vakt-tjenesten er installert (se Oppdateringer).', true); visOppdateringer();
+    toast('Det tar lang tid. Sjekk at vakt-tjenesten er installert (kjør installasjonsskriptet på nytt).', true); visOppdateringer();
   };
+  const knapp = $('#oppdater');
+  if (knapp) knapp.onclick = () => kjor(false, knapp);
+  const tb = $('#tilbake');
+  if (tb) tb.onclick = () => kjor(true, tb);
 }
 
 /* ============ Min konto ============ */

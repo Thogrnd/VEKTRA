@@ -29,6 +29,10 @@ Senere oppdateringer: **Admin → Oppdateringer → Oppdater nå** i nettleseren
 Knappen legger lappen `oppdater-na` i datamappa; vakt-tjenesten `vektra-oppdater.path` kjører da `vektra-oppdater` (filene ligger i `drift/`). VEKTRA-tjenesten selv får ingen administratorrettigheter. Loggen: `journalctl -u vektra -n 50`.
 Koden ligger i `/opt/vektra` og dataene i `/var/lib/vektra`.
 
+**Sikkerhetskopi:** `vektra-kopi.timer` tar kopi hver natt kl. 02 av database, bilder og video til `/var/lib/vektra-kopi` (7 dager) og til USB-disken på `/mnt/vektra-kopi` (90 dager). Uendrede filer deles mellom kopiene (harde lenker). Databasen kopieres også før hver oppdatering. USB-disken gjøres klar med `sudo vektra-usb` (formaterer – godtar bare USB-disker, aldri systemdisken, og krever at du skriver SLETT). Status vises under **Admin → Server**.
+
+**Gå tilbake:** Admin → Oppdateringer → «Gå tilbake til forrige versjon», eller `sudo vektra-oppdater tilbake`.
+
 ## Kjøre lokalt
 ```
 cd server

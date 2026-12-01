@@ -283,3 +283,41 @@ async function visInnstillinger() {
     if (s) toast(s.testmodusSamtykke ? 'Testmodus er på.' : 'Testmodus er av. Bare elevens eget valg gjelder.'); else e.target.checked = !e.target.checked;
   };
 }
+
+/* ---------- Admin → Server: lagring og sikkerhetskopier ---------- */
+const storrelse = (b) => { if (!b) return '0 MB'; const gb = b / 1e9; return gb >= 1 ? `${tall(Math.round(gb * 10) / 10)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`; };
+const tallTekst = (n) => Number(n || 0).toLocaleString('nb-NO');
+function stolpe(disk) {
+  const brukt = 1 - disk.ledig / disk.total, pst = Math.round(brukt * 100);
+  const farge = disk.ledig / disk.total < 0.1 ? 'var(--pink)' : disk.ledig / disk.total < 0.2 ? 'var(--orange)' : 'var(--green)';
+  return `<div class="sv-stolpe"><div style="width:${Math.max(2, pst)}%;background:${farge};box-shadow:0 0 12px ${farge}"></div></div>
+    <div class="sv-tall"><span><b>${storrelse(disk.ledig)}</b> ledig</span><span class="smaa">${storrelse(disk.total - disk.ledig)} brukt av ${storrelse(disk.total)} · ${pst} %</span></div>`;
+}
+const kopiLinje = (navn, k, tom) => `<tr><td>${esc(navn)}</td><td>${!k ? st(tom || 'Ikke tatt ennå', 'gul') : k.status === 'ok' ? st('OK', 'ok') : k.status === 'mangler' ? st('Disk mangler', 'hoy') : st('Feilet', 'hoy')}</td>
+  <td>${k ? esc(tidTekst(k.tid)) : '–'}</td><td class="smaa">${k ? esc(k.melding) : ''}</td></tr>`;
+async function visServer() {
+  const r = await prov(() => hent('/admin/server'));
+  if (!r) return;
+  const v = r.vektra;
+  $('#innhold').innerHTML = sidehode('Server', 'Lagringsplass og sikkerhetskopier på VEKTRA-serveren. Sikkerhetskopi tas hver natt kl. 02 – på serverdisken og på USB-disken.',
+    `<button class="btn sek" id="svnytt">Oppdater</button>`) + `<div class="grid">` +
+    (r.varsler.length ? `<div class="kort s12" style="--kc:var(--pink)"><div style="font-weight:700;margin-bottom:10px">Trenger oppmerksomhet</div>
+      ${r.varsler.map(x => `<div class="sv-varsel">${st(x.niva === 'hoy' ? 'Viktig' : 'Obs', x.niva)} ${esc(x.tekst)}</div>`).join('')}</div>` : '') +
+    kort('Serverdisken', r.disk ? stolpe(r.disk) : '<div class="tom">Fant ikke disken.</div>', 's6') +
+    kort('USB-disk for sikkerhetskopi', r.usb.montert && r.usb.total ? stolpe(r.usb) : `<div style="margin-bottom:10px">${st('Ikke koblet til', 'hoy')}</div>
+      <div class="smaa" style="line-height:1.6">Koble USB-disken til serveren. Første gang gjør du den klar med kommandoen under (over SSH). Står disken i og er satt opp, kobles den til av seg selv.</div>
+      <pre class="sv-kode">sudo vektra-usb</pre>`, 's6') +
+    kort('Dette bruker VEKTRA', `<table><tbody>
+      <tr><td>Videoer</td><td><b>${tallTekst(v.videoer.antall)}</b></td><td><b>${storrelse(v.videoer.bytes)}</b></td></tr>
+      <tr><td>Bilder</td><td><b>${tallTekst(v.bilder.antall)}</b></td><td><b>${storrelse(v.bilder.bytes)}</b></td></tr>
+      <tr><td>Database (kontoer, logger, tekst)</td><td></td><td><b>${storrelse(v.database)}</b></td></tr>
+      <tr><td>Nattlige databasekopier i VEKTRA</td><td></td><td><b>${storrelse(v.nattkopier)}</b></td></tr></tbody></table>`, 's6') +
+    kort('Plass igjen til omtrent', r.anslag ? `<div class="sv-anslag"><div><b>${tallTekst(r.anslag.videoer)}</b>videoer</div><div><b>${tallTekst(r.anslag.bilder)}</b>bilder</div></div>
+      <div class="smaa" style="margin-top:10px;line-height:1.5">${r.anslag.maltVideo ? `Regnet ut fra snittet av videoene som er lastet opp (${storrelse(r.anslag.snittVideo)} per video).` : 'Anslått med 200 MB per video og 4 MB per bilde, til elevene har lastet opp noe.'}</div>` : '', 's6') +
+    kort('Sikkerhetskopier', `<div class="w-tabell"><table><thead><tr><th>Hvor</th><th>Status</th><th>Sist tatt</th><th></th></tr></thead><tbody>
+      ${kopiLinje('Serverdisken (7 dager)', r.kopi.lokal, 'Tas i natt kl. 02')}${kopiLinje('USB-disken (90 dager)', r.kopi.usb, r.usb.montert ? 'Tas i natt kl. 02' : 'Disk mangler')}
+      ${kopiLinje('Database før oppdatering', r.kopi.oppdatering, 'Tas ved neste oppdatering')}</tbody></table></div>
+      <div class="smaa" style="margin-top:10px;line-height:1.6">Hver kopi inneholder databasen og alle bilder og videoer. Filer som ikke er endret, deles mellom kopiene, så de tar lite ekstra plass. Vil du ta en kopi med en gang, kjører du <code>sudo vektra-kopi</code> på serveren.</div>`, 's12') +
+    `</div>`;
+  $('#svnytt').onclick = () => visServer();
+}

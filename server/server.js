@@ -155,15 +155,49 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       try { github = await hentGithub(kjorer?.sha); githubMellomlager = { tid: naa, sha: kjorer?.sha || '', svar: github }; }
       catch (e) { githubFeil = 'Fikk ikke sjekket GitHub akkurat nå. Prøv igjen om litt.'; }
     }
-    return { kjorer, status, venter: fs.existsSync(path.join(dataMappe, 'oppdater-na')), github, githubFeil };
+    return { kjorer, status, forrige: lesJsonFil('forrige.json'), venter: fs.existsSync(path.join(dataMappe, 'oppdater-na')), github, githubFeil };
   });
-  rute('POST', '/api/admin/oppdatering', ({ meg }) => {
+  rute('POST', '/api/admin/oppdatering', async ({ req, meg }) => {
     krevAdmin(meg);
+    const b = await lesJson(req).catch(() => ({}));
     const status = lesJsonFil('oppdatering.json');
     if (status?.status === 'oppdaterer' && Date.now() - new Date(status.tid) < 120000) feil(409, 'En oppdatering pågår allerede.');
-    fs.writeFileSync(path.join(dataMappe, 'oppdater-na'), new Date().toISOString());
-    return { ok: true, melding: 'Oppdateringen er startet. VEKTRA starter på nytt om noen sekunder.' };
+    if (b.tilbake && !lesJsonFil('forrige.json')?.sha) feil(400, 'Det finnes ingen tidligere versjon å gå tilbake til.');
+    fs.writeFileSync(path.join(dataMappe, 'oppdater-na'), b.tilbake ? 'tilbake' : 'oppdater');
+    return { ok: true, melding: b.tilbake ? 'Går tilbake til forrige versjon. VEKTRA starter på nytt om noen sekunder.' : 'Oppdateringen er startet. VEKTRA starter på nytt om noen sekunder.' };
   });
+
+  /* --- server: lagring og sikkerhetskopier (admin) --- */
+  const USB = process.env.VEKTRA_KOPI_USB || '/mnt/vektra-kopi';
+  const diskInfo = (sti) => { try { const f = fs.statfsSync(sti); return { total: f.blocks * f.bsize, ledig: f.bavail * f.bsize }; } catch { return null; } };
+  const erMontert = (sti) => { try { return fs.statSync(sti).dev !== fs.statSync(path.dirname(sti)).dev; } catch { return false; } };
+  const filStr = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+  function serverStatus() {
+    const disk = diskInfo(dataMappe);
+    const usbMontert = erMontert(USB) || process.env.VEKTRA_TEST_USB === '1';
+    const usb = usbMontert ? diskInfo(USB) : null;
+    const media = Object.fromEntries(db.prepare('SELECT type, COUNT(*) AS antall, COALESCE(SUM(bytes), 0) AS bytes FROM media GROUP BY type').all().map(r => [r.type, { antall: r.antall, bytes: r.bytes }]));
+    const bilde = media.bilde || { antall: 0, bytes: 0 }, video = media.video || { antall: 0, bytes: 0 };
+    const dbBytes = filStr(path.join(dataMappe, 'vektra.db')) + filStr(path.join(dataMappe, 'vektra.db-wal'));
+    let kopiBytes = 0; try { for (const f of fs.readdirSync(path.join(dataMappe, 'sikkerhetskopi'))) kopiBytes += filStr(path.join(dataMappe, 'sikkerhetskopi', f)); } catch {}
+    const snittVideo = video.antall ? video.bytes / video.antall : 200e6, snittBilde = bilde.antall ? bilde.bytes / bilde.antall : 4e6;
+    const kopi = lesJsonFil('kopi.json') || {};
+    const varsler = [];
+    if (disk && disk.ledig / disk.total < 0.1) varsler.push({ niva: 'hoy', tekst: 'Det er under 10 % ledig plass på serverdisken.' });
+    else if (disk && disk.ledig / disk.total < 0.2) varsler.push({ niva: 'gul', tekst: 'Det er under 20 % ledig plass på serverdisken.' });
+    const gammel = (t) => !t || Date.now() - new Date(t).getTime() > 48 * 3600e3;
+    if (!kopi.lokal) varsler.push({ niva: 'gul', tekst: 'Ingen sikkerhetskopi er tatt ennå. Den første tas i natt kl. 02.' });
+    else if (kopi.lokal.status !== 'ok') varsler.push({ niva: 'hoy', tekst: kopi.lokal.melding });
+    else if (gammel(kopi.lokal.tid)) varsler.push({ niva: 'hoy', tekst: 'Siste sikkerhetskopi på serverdisken er over to døgn gammel.' });
+    if (!usbMontert) varsler.push({ niva: 'hoy', tekst: 'USB-disken for sikkerhetskopi er ikke koblet til.' });
+    else if (kopi.usb?.status === 'feil') varsler.push({ niva: 'hoy', tekst: kopi.usb.melding });
+    else if (kopi.usb && gammel(kopi.usb.tid)) varsler.push({ niva: 'hoy', tekst: 'Siste sikkerhetskopi på USB-disken er over to døgn gammel.' });
+    if (usb && usb.ledig / usb.total < 0.1) varsler.push({ niva: 'hoy', tekst: 'USB-disken er nesten full.' });
+    return { disk, usb: { montert: usbMontert, ...usb }, vektra: { database: dbBytes, bilder: bilde, videoer: video, nattkopier: kopiBytes },
+      anslag: disk ? { videoer: Math.floor(disk.ledig / snittVideo), bilder: Math.floor(disk.ledig / snittBilde), snittVideo, snittBilde, maltVideo: video.antall > 0 } : null,
+      kopi, varsler };
+  }
+  rute('GET', '/api/admin/server', ({ meg }) => { krevAdmin(meg); return serverStatus(); });
   async function hentGithub(sha) { return github(sha); }
 
   rute('GET', '/api/admin/innstillinger', ({ meg }) => { krevAdmin(meg); return { testmodusSamtykke: testmodus() }; });

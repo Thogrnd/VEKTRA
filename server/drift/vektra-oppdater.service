@@ -1,7 +1,6 @@
 [Unit]
-Description=VEKTRA – oppdatering fra GitHub (startes av knappen under Admin)
+Description=VEKTRA – oppdatering fra GitHub (startes av knappene under Admin)
 
 [Service]
 Type=oneshot
-ExecStartPre=/bin/rm -f /var/lib/vektra/oppdater-na
-ExecStart=/usr/local/bin/vektra-oppdater
+ExecStart=/usr/local/bin/vektra-oppdater lapp

@@ -274,3 +274,27 @@ test('utstilling: lov per bilde, testmodus, ingen navn, og tilbaketrukket lov', 
   assert.equal(ny.data.utstilling, true);
   assert.equal((await admin.del(`/api/utstillinger/${u.id}`)).status, 200);
 });
+
+test('server: lagring, varsler og «gå tilbake»', async () => {
+  assert.equal((await elev1.get('/api/admin/server')).status, 403);
+  const kari = klient(); await kari.post('/api/logginn', { epost: 'kari@test.no', passord: 'karis-passord' });
+  assert.equal((await kari.get('/api/admin/server')).status, 403);
+  const r = await admin.get('/api/admin/server');
+  assert.equal(r.status, 200);
+  assert.ok(r.data.disk.total > 0 && r.data.disk.ledig > 0);
+  assert.ok(r.data.vektra.bilder.antall >= 1 && r.data.vektra.videoer.antall >= 1);
+  assert.ok(r.data.anslag.videoer > 0);
+  assert.equal(r.data.usb.montert, false);
+  assert.ok(r.data.varsler.some(v => v.tekst.includes('USB-disken')));
+  // kopi-status fra skriptet vises
+  fs.writeFileSync(path.join(dataMappe, 'kopi.json'), JSON.stringify({ lokal: { status: 'ok', melding: 'OK', tid: new Date().toISOString() } }));
+  assert.equal((await admin.get('/api/admin/server')).data.varsler.some(v => v.tekst.includes('Ingen sikkerhetskopi')), false);
+  // gå tilbake: krever at det finnes en forrige versjon
+  fs.rmSync(path.join(dataMappe, 'oppdater-na'), { force: true });
+  assert.equal((await admin.post('/api/admin/oppdatering', { tilbake: true })).status, 400);
+  fs.writeFileSync(path.join(dataMappe, 'forrige.json'), JSON.stringify({ sha: 'c'.repeat(40), melding: 'Forrige' }));
+  assert.equal((await admin.get('/api/admin/oppdatering')).data.forrige.melding, 'Forrige');
+  assert.equal((await admin.post('/api/admin/oppdatering', { tilbake: true })).status, 200);
+  assert.equal(fs.readFileSync(path.join(dataMappe, 'oppdater-na'), 'utf8'), 'tilbake');
+  assert.equal((await kari.post('/api/admin/oppdatering', { tilbake: true })).status, 403);
+});
