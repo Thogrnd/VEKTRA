@@ -153,3 +153,56 @@ body{background-attachment:fixed}
 .sv-varsel{display:flex;gap:10px;align-items:center;padding:6px 0;font-size:13.5px}
 .sv-kode{background:var(--felt);border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin:10px 0 0;font-family:Consolas,"Cascadia Mono",monospace;color:var(--cyan);user-select:all}
 .mi .tall.varsel{background:var(--orange)}
+
+/* ---------- Klassekart og makkerpar ---------- */
+.kk-faner{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:-6px 0 18px}
+.kk-verktoy{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.kk-verktoy #kk-lagret{margin-left:auto;color:var(--green)}
+.kk-las{position:absolute;top:5px;right:7px;font-size:11px}
+.kk-ava{border-radius:50%!important;object-fit:cover;flex:0 0 auto}
+.celle .kk-ava{box-shadow:0 0 0 2px rgba(255,255,255,.65)}
+.elevchip.valgt{border-color:var(--purple);box-shadow:0 0 10px -2px var(--purple)}
+.elevchip.borte{opacity:.5;text-decoration:line-through;cursor:default}
+.kk-red{display:grid;grid-template-columns:minmax(0,2fr) 90px 120px auto auto;gap:12px;align-items:end}
+.kk-red .lg-seg button{padding:8px 12px}
+.kk-meny{position:fixed;z-index:80;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px;box-shadow:0 10px 30px rgba(0,0,0,.5);width:210px}
+.kk-farger{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:6px}
+.kk-farger button{height:28px;border-radius:7px;border:2px solid transparent;cursor:pointer}
+.kk-farger button.valgt{border-color:#fff}
+.kk-mvalg{display:block;width:100%;text-align:left;background:none;border:0;color:var(--text);padding:7px 4px;border-radius:7px;cursor:pointer;font:inherit;font-size:13px}
+.kk-mvalg:hover{background:rgba(255,255,255,.06)}
+.kk-fravaer{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px 14px;max-height:55vh;overflow:auto}
+.kk-fravaer .w-lov{align-items:center}
+.kk-nyregel{display:grid;gap:6px;margin-top:10px}
+.kk-nyregel select{padding:6px 8px;font-size:12.5px}
+.kk-xregel{margin-left:auto;background:none;border:0;color:var(--pink);cursor:pointer;font-size:13px}
+.mp-grupper{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}
+.mp-gruppe{border-radius:14px;padding:14px;border:1.5px solid var(--gc);background:linear-gradient(180deg,var(--card2),var(--card));box-shadow:0 0 18px -8px var(--gc)}
+.mp-gruppe h4{margin:0 0 10px;font-size:12px;letter-spacing:1.2px;text-transform:uppercase;color:var(--gc)}
+.mp-gruppe .elevchip{cursor:default}
+.mp-grupper.stor{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+.mp-grupper.stor .elevchip{font-size:18px;font-weight:700;padding:8px 10px}
+/* tavlevisning */
+.kk-tavlevisning{position:fixed;inset:0;z-index:90;background:var(--bg);overflow:auto;padding:26px 32px}
+.kk-tavletopp{display:flex;justify-content:flex-end;gap:8px;margin-bottom:10px}
+.kk-tavleinnhold h1{margin:0 0 18px;font-size:28px}
+.kk-tavleinnhold .celle{min-height:110px;font-size:15px}
+.kk-tavleinnhold .kk-tavle{margin-top:12px}
+@media (max-width:820px){.kk-red{grid-template-columns:1fr 1fr}.kk-oppsett{flex-direction:column}.kk-liste{width:100%;flex:none;max-height:none}.kk-flate{width:100%;max-width:100%;overflow-x:auto;flex:none}.kk-grid{min-width:max-content}}
+/* utskrift av klassekart og makkerpar */
+#kk-utskrift{display:none}
+@media print{
+  body.skriver-kk{background:#fff!important;overflow:visible}
+  body.skriver-kk > *:not(#kk-utskrift){display:none!important}
+  body.skriver-kk #kk-utskrift{display:block;color:#111;font-family:Arial,sans-serif}
+  #kk-utskrift h1{font-size:20px;margin:0 0 4px}
+  #kk-utskrift .smaa{color:#555;margin-bottom:12px}
+  #kk-utskrift .kk-tavle{border:1px solid #999;color:#555}
+  #kk-utskrift .celle{min-height:80px;border:1px solid #888;-webkit-print-color-adjust:exact;print-color-adjust:exact;break-inside:avoid}
+  #kk-utskrift .celle .navn{color:#111}
+  #kk-utskrift .celle.gang{border:0}
+  #kk-utskrift .ini{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #kk-utskrift .mp-gruppe{background:#fff;box-shadow:none;break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #kk-utskrift .elevchip{background:#fff;border-color:#bbb;color:#111}
+  @page{size:A4 landscape;margin:12mm}
+}

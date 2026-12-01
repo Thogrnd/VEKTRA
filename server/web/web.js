@@ -163,7 +163,8 @@ function visInngang(hva = 'logginn', melding = '') {
       if (r) visInngang('logginn', r.melding);
     };
   }
-  setTimeout(() => $('#inngang input')?.focus(), 30);
+  // flytt markøren til første felt – men bare hvis brukeren ikke allerede har begynt å skrive et annet sted
+  setTimeout(() => { const a = document.activeElement; if (!a || a === document.body || !$('#inngang').contains(a)) $('#inngang input')?.focus(); }, 30);
 }
 
 function visByttPassord(tvunget) {
@@ -222,6 +223,7 @@ const SIDER = {
   loggbok: { navn: 'Min loggbok', vis: () => meg.rolle === 'elev', tegn: () => visMinLoggbok() },
   oversikt: { navn: 'Lærerens oversikt', vis: erLaerer, tegn: () => visOversikt() },
   klasser: { navn: 'Klasser og elever', vis: erLaerer, tegn: () => visKlasser() },
+  klassekart: { navn: 'Klassekart', vis: erLaerer, tegn: () => visKlassekart() },
   utstilling: { navn: 'Utstilling', vis: erLaerer, tegn: () => visUtstillinger() },
   laerere: { navn: 'Lærere', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
   server: { navn: 'Server', vis: () => meg.rolle === 'admin', tegn: () => visServer() },
@@ -231,7 +233,7 @@ const SIDER = {
 };
 /* Moduler med undermenyer. Nye undermenyer legges til i «sider». Admin vises bare for administratoren. */
 const MODULER = [
-  { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser', 'utstilling'] },
+  { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser', 'klassekart', 'utstilling'] },
   { id: 'elevmappe', navn: 'Elevmappe', ikon: 'bok', sider: ['oversikt', 'loggbok'] },
   { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'server', 'oppdateringer', 'innstillinger'] }
 ];

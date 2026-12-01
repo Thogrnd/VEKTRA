@@ -298,3 +298,29 @@ test('server: lagring, varsler og «gå tilbake»', async () => {
   assert.equal(fs.readFileSync(path.join(dataMappe, 'oppdater-na'), 'utf8'), 'tilbake');
   assert.equal((await kari.post('/api/admin/oppdatering', { tilbake: true })).status, 403);
 });
+
+test('klassekart: rom, oppsett og regler bare for lærere', async () => {
+  assert.equal((await elev1.get('/api/rom')).status, 403);
+  assert.equal((await elev1.post('/api/rom', { navn: 'X' })).status, 403);
+  const rom = (await admin.post('/api/rom', { navn: 'Klasserom 214', rader: 3, kolonner: 4 })).data;
+  assert.equal(rom.rader, 3); assert.equal(rom.farger['0-1'], 1);
+  // ugyldige celler og overlappende par fjernes
+  const r2 = (await admin.put(`/api/rom/${rom.id}`, { data: { rader: 3, kolonner: 4, gang: ['0-0', '9-9'], par: ['1-0', '1-1', '0-0', '2-3'], farger: { '1-1': 5, '1-2': 99 } } })).data;
+  assert.deepEqual(r2.gang, ['0-0']); assert.deepEqual(r2.par, ['1-0']);
+  assert.equal(r2.farger['1-1'], 5); assert.equal(r2.farger['1-2'], undefined);
+  const o = (await admin.post('/api/oppsett', { klasseId: klasse.id, romId: rom.id, navn: 'Høst' })).data;
+  // elev fra annen klasse, gang-celle og samme elev to ganger avvises stille
+  const lagret = (await admin.put(`/api/oppsett/${o.id}`, { plasser: { '1-1': elev1Id, '1-2': elev1Id, '0-0': elev1Id, '2-2': 'fremmed' }, laste: ['1-1', 'tull'] })).data;
+  assert.deepEqual(lagret.plasser, { '1-1': elev1Id }); assert.deepEqual(lagret.laste, ['1-1']);
+  assert.equal((await admin.get(`/api/oppsett?klasse=${klasse.id}&rom=${rom.id}`)).data.length, 1);
+  assert.equal((await elev1.get(`/api/oppsett?klasse=${klasse.id}&rom=${rom.id}`)).status, 403);
+  assert.equal((await admin.post(`/api/klasser/${klasse.id}/regler`, { a: elev1Id, b: elev1Id })).status, 400);
+  const regel = await admin.post(`/api/klasser/${klasse.id}/regler`, { a: elev1Id, b: elev2Id });
+  assert.equal(regel.status, 200);
+  assert.equal((await admin.post(`/api/klasser/${klasse.id}/regler`, { a: elev2Id, b: elev1Id })).status, 409);
+  assert.equal((await admin.get(`/api/klasser/${klasse.id}/regler`)).data.length, 1);
+  assert.equal((await elev1.get(`/api/klasser/${klasse.id}/regler`)).status, 403);
+  assert.equal((await admin.del(`/api/regler/${regel.data.id}`)).status, 200);
+  assert.equal((await admin.del(`/api/rom/${rom.id}`)).status, 200);
+  assert.equal((await admin.get(`/api/oppsett?klasse=${klasse.id}&rom=${rom.id}`)).data.length, 0);
+});

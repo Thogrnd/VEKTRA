@@ -218,6 +218,104 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return { ok: true, antall: n };
   });
 
+  /* --- klassekart og makkerpar (lærer) --- */
+  // Rommene er felles for alle lærere. Oppsett (hvem sitter hvor) hører til én klasse i ett rom.
+  const celleOk = (c, r) => { const m = /^(\d{1,2})-(\d{1,2})$/.exec(c); return !!m && +m[1] < r.rader && +m[2] < r.kolonner; };
+  function rensRom(d) {
+    d = d && typeof d === 'object' ? d : {};
+    const r = { rader: Math.max(1, Math.min(15, parseInt(d.rader) || 5)), kolonner: Math.max(1, Math.min(15, parseInt(d.kolonner) || 6)) };
+    r.gang = [...new Set((Array.isArray(d.gang) ? d.gang : []).filter(c => typeof c === 'string' && celleOk(c, r)))];
+    const brukt = new Set();
+    r.par = [...new Set((Array.isArray(d.par) ? d.par : []).filter(c => {
+      if (typeof c !== 'string' || !celleOk(c, r)) return false;
+      const [i, j] = c.split('-').map(Number); const h = `${i}-${j + 1}`;
+      if (!celleOk(h, r) || r.gang.includes(c) || r.gang.includes(h) || brukt.has(c) || brukt.has(h)) return false;
+      brukt.add(c); brukt.add(h); return true;
+    }))];
+    r.farger = {};
+    if (d.farger && typeof d.farger === 'object') for (const [c, f] of Object.entries(d.farger)) if (celleOk(c, r) && Number.isInteger(f) && f >= 0 && f <= 7) r.farger[c] = f;
+    return r;
+  }
+  const romUt = (r) => ({ id: r.id, navn: r.navn, ...rensRom(JSON.parse(r.data)), endret: r.endret });
+  const hentRom = (id) => db.prepare('SELECT * FROM rom WHERE id = ?').get(id) || feil(404, 'Fant ikke rommet.');
+  const oppsettUt = (o) => ({ id: o.id, klasseId: o.klasse_id, romId: o.rom_id, navn: o.navn, plasser: JSON.parse(o.plasser), laste: JSON.parse(o.laste), endret: o.endret });
+  const hentOppsett = (id) => db.prepare('SELECT * FROM oppsett WHERE id = ?').get(id) || feil(404, 'Fant ikke oppsettet.');
+  const elevIKlasse = (id, klasse) => !!db.prepare("SELECT 1 FROM brukere WHERE id = ? AND rolle = 'elev' AND klasse_id = ?").get(id, klasse);
+
+  rute('GET', '/api/rom', ({ meg }) => { krevLaerer(meg); return db.prepare('SELECT * FROM rom ORDER BY navn COLLATE NOCASE').all().map(romUt); });
+  rute('POST', '/api/rom', async ({ req, meg }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    const navn = tekst(b.navn, 60) || feil(400, 'Gi rommet et navn.');
+    const r = rensRom({ rader: b.rader || 5, kolonner: b.kolonner || 6 });
+    for (let i = 0; i < r.rader; i++) for (let j = 0; j < r.kolonner; j++) if (j % 2 === 1) r.farger[`${i}-${j}`] = 1;
+    const id = A.nyId(), t = A.naa();
+    db.prepare('INSERT INTO rom (id, navn, data, opprettet, endret) VALUES (?, ?, ?, ?, ?)').run(id, navn, JSON.stringify(r), t, t);
+    return romUt(hentRom(id));
+  });
+  rute('PUT', '/api/rom/:id', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const r = hentRom(p.id);
+    const b = await lesJson(req);
+    const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Gi rommet et navn.') : r.navn;
+    const data = rensRom(b.data !== undefined ? b.data : JSON.parse(r.data));
+    db.prepare('UPDATE rom SET navn = ?, data = ?, endret = ? WHERE id = ?').run(navn, JSON.stringify(data), A.naa(), r.id);
+    return romUt(hentRom(r.id));
+  });
+  rute('DELETE', '/api/rom/:id', ({ meg, p }) => { krevLaerer(meg); db.prepare('DELETE FROM rom WHERE id = ?').run(hentRom(p.id).id); return { ok: true }; });
+
+  rute('GET', '/api/oppsett', ({ meg, url }) => {
+    krevLaerer(meg);
+    const klasse = url.searchParams.get('klasse'), rom = url.searchParams.get('rom');
+    if (!klasse || !rom) feil(400, 'Velg klasse og rom.');
+    return db.prepare('SELECT * FROM oppsett WHERE klasse_id = ? AND rom_id = ? ORDER BY endret DESC').all(klasse, rom).map(oppsettUt);
+  });
+  rute('POST', '/api/oppsett', async ({ req, meg }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    db.prepare('SELECT 1 FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.');
+    hentRom(b.romId);
+    const id = A.nyId();
+    db.prepare("INSERT INTO oppsett (id, klasse_id, rom_id, navn, plasser, laste, endret) VALUES (?, ?, ?, ?, '{}', '[]', ?)").run(id, b.klasseId, b.romId, tekst(b.navn, 60) || 'Oppsett', A.naa());
+    return oppsettUt(hentOppsett(id));
+  });
+  rute('PUT', '/api/oppsett/:id', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const o = hentOppsett(p.id);
+    const r = rensRom(JSON.parse(hentRom(o.rom_id).data));
+    const b = await lesJson(req);
+    const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Gi oppsettet et navn.') : o.navn;
+    let plasser = JSON.parse(o.plasser), laste = JSON.parse(o.laste);
+    if (b.plasser !== undefined) {
+      plasser = {}; const sett = new Set();
+      for (const [c, e] of Object.entries(b.plasser || {})) {
+        if (!celleOk(c, r) || r.gang.includes(c) || typeof e !== 'string' || sett.has(e)) continue;
+        if (!elevIKlasse(e, o.klasse_id)) continue;
+        plasser[c] = e; sett.add(e);
+      }
+    }
+    if (b.laste !== undefined) laste = [...new Set((Array.isArray(b.laste) ? b.laste : []).filter(c => typeof c === 'string' && celleOk(c, r)))];
+    db.prepare('UPDATE oppsett SET navn = ?, plasser = ?, laste = ?, endret = ? WHERE id = ?').run(navn, JSON.stringify(plasser), JSON.stringify(laste), A.naa(), o.id);
+    return oppsettUt(hentOppsett(o.id));
+  });
+  rute('DELETE', '/api/oppsett/:id', ({ meg, p }) => { krevLaerer(meg); db.prepare('DELETE FROM oppsett WHERE id = ?').run(hentOppsett(p.id).id); return { ok: true }; });
+
+  rute('GET', '/api/klasser/:id/regler', ({ meg, p }) => {
+    krevLaerer(meg);
+    return db.prepare('SELECT id, a, b FROM regler WHERE klasse_id = ? ORDER BY opprettet').all(p.id).map(r => ({ id: r.id, a: r.a, b: r.b }));
+  });
+  rute('POST', '/api/klasser/:id/regler', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    if (!b.a || !b.b || b.a === b.b) feil(400, 'Velg to forskjellige elever.');
+    if (!elevIKlasse(b.a, p.id) || !elevIKlasse(b.b, p.id)) feil(400, 'Begge elevene må være i klassen.');
+    if (db.prepare('SELECT 1 FROM regler WHERE klasse_id = ? AND ((a = ? AND b = ?) OR (a = ? AND b = ?))').get(p.id, b.a, b.b, b.b, b.a)) feil(409, 'Denne regelen finnes allerede.');
+    const id = A.nyId();
+    db.prepare('INSERT INTO regler (id, klasse_id, a, b, opprettet) VALUES (?, ?, ?, ?, ?)').run(id, p.id, b.a, b.b, A.naa());
+    return { id, a: b.a, b: b.b };
+  });
+  rute('DELETE', '/api/regler/:id', ({ meg, p }) => { krevLaerer(meg); db.prepare('DELETE FROM regler WHERE id = ?').run(p.id); return { ok: true }; });
+
   /* --- utstillinger (lærer) --- */
   // Ingen elevnavn går ut herfra – bare bildet/videoen, teksten og datoen.
   const STD_UTSTILLING = () => ({
@@ -689,6 +787,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/web.js': [path.join(__dirname, 'web', 'web.js'), 'text/javascript; charset=utf-8'],
     '/web.css': [path.join(__dirname, 'web', 'web.css'), 'text/css; charset=utf-8'],
     '/utstilling.js': [path.join(__dirname, 'web', 'utstilling.js'), 'text/javascript; charset=utf-8'],
+    '/klassekart.js': [path.join(__dirname, 'web', 'klassekart.js'), 'text/javascript; charset=utf-8'],
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };

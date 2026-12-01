@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 2;
+const SKJEMA_VERSJON = 3;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -100,6 +100,34 @@ function apneDb(dataMappe) {
     );
   `);
   db.prepare('INSERT OR IGNORE INTO meta (nokkel, verdi) VALUES (?, ?)').run('testmodus_samtykke', '1');
+
+  // --- versjon 3: klassekart og makkerpar (bare for lærere) ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS rom (
+      id TEXT PRIMARY KEY,
+      navn TEXT NOT NULL,
+      data TEXT NOT NULL,            -- {rader, kolonner, gang: ["i-j"], par: ["i-j"], farger: {"i-j": 0-7}}
+      opprettet TEXT NOT NULL,
+      endret TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS oppsett (
+      id TEXT PRIMARY KEY,
+      klasse_id TEXT NOT NULL REFERENCES klasser(id) ON DELETE CASCADE,
+      rom_id TEXT NOT NULL REFERENCES rom(id) ON DELETE CASCADE,
+      navn TEXT NOT NULL,
+      plasser TEXT NOT NULL DEFAULT '{}',   -- {"i-j": elevId}
+      laste TEXT NOT NULL DEFAULT '[]',     -- ["i-j"] faste plasser
+      endret TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS oppsett_klasse ON oppsett(klasse_id, rom_id);
+    CREATE TABLE IF NOT EXISTS regler (
+      id TEXT PRIMARY KEY,
+      klasse_id TEXT NOT NULL REFERENCES klasser(id) ON DELETE CASCADE,
+      a TEXT NOT NULL REFERENCES brukere(id) ON DELETE CASCADE,
+      b TEXT NOT NULL REFERENCES brukere(id) ON DELETE CASCADE,
+      opprettet TEXT NOT NULL
+    );
+  `);
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }
