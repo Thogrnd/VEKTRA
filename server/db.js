@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 3;
+const SKJEMA_VERSJON = 4;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -126,6 +126,17 @@ function apneDb(dataMappe) {
       a TEXT NOT NULL REFERENCES brukere(id) ON DELETE CASCADE,
       b TEXT NOT NULL REFERENCES brukere(id) ON DELETE CASCADE,
       opprettet TEXT NOT NULL
+    );
+  `);
+  // --- versjon 4: elevbilder (bare lærere ser dem; lagres med hvem som bekreftet samtykke og når) ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS elevbilder (
+      elev_id TEXT PRIMARY KEY REFERENCES brukere(id) ON DELETE CASCADE,
+      fil TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      bytes INTEGER NOT NULL,
+      samtykke_av TEXT NOT NULL,
+      samtykke_tid TEXT NOT NULL
     );
   `);
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));

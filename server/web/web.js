@@ -479,7 +479,7 @@ async function visOversikt(elevId) {
   const status = (r) => !r.siste ? st('Ingen leverte', 'hoy') : -dagerTil(r.siste) <= 7 ? st(`Siste ${visDato(r.siste)}`, 'ok') : st(`Siste ${visDato(r.siste)}`, 'gul');
   $('#innhold').innerHTML = sidehode('Lærerens oversikt', 'Hvem har levert logg, og hvem trenger en påminnelse? Klikk på en elev for å lese loggene og gi tilbakemelding.', velger) +
     kort(`Elever i ${esc(klasser.find(k => k.id === valgtKlasse)?.navn || '')}`, rader.length ? `<div class="w-tabell"><table><thead><tr><th>Elev</th><th>Status</th><th>Leverte logger</th><th>Snitt 1–6</th><th>Uten tilbakemelding</th></tr></thead><tbody>
-      ${rader.map(r => `<tr class="klikk" data-elev="${r.id}" style="cursor:pointer"><td><b>${esc(r.navn)}</b>${r.status === 'stengt' ? ' ' + st('Stengt', 'hoy') : ''}</td><td>${status(r)}</td><td>${r.levert}</td>
+      ${rader.map(r => `<tr class="klikk" data-elev="${r.id}" style="cursor:pointer"><td><div class="w-elevnavn">${elevAvatar(r, 30)}<b>${esc(r.navn)}</b></div>${r.status === 'stengt' ? ' ' + st('Stengt', 'hoy') : ''}</td><td>${status(r)}</td><td>${r.levert}</td>
         <td>${r.snitt ? tall(r.snitt) : '–'}</td><td>${r.utenTilbakemelding ? st(r.utenTilbakemelding, 'pa') : '0'}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="tom">Ingen godkjente elever i klassen ennå.</div>');
   $('#velgklasse').onchange = e => { velgKlasse(e.target.value); visOversikt(); };
@@ -490,8 +490,9 @@ const dagerTil = (s) => s ? Math.round((new Date(s) - new Date(idag())) / 864000
 async function visElevLogger(elevId) {
   const logger = await prov(() => hent('/logger?elev=' + encodeURIComponent(elevId))) || [];
   const elever = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || [];
-  const navn = elever.find(e => e.id === elevId)?.navn || logger[0]?.elevNavn || 'Elev';
-  $('#innhold').innerHTML = sidehode(`Loggbok – ${navn}`, 'Her ser du loggene eleven har levert. Skriv en tilbakemelding og trykk «Lagre tilbakemelding».',
+  const elev = elever.find(e => e.id === elevId);
+  const navn = elev?.navn || logger[0]?.elevNavn || 'Elev';
+  $('#innhold').innerHTML = (elev?.bilde ? `<div class="w-elevtopp">${elevAvatar(elev, 64)}</div>` : '') + sidehode(`Loggbok – ${navn}`, 'Her ser du loggene eleven har levert. Skriv en tilbakemelding og trykk «Lagre tilbakemelding».',
     `<button class="btn sek" id="tilbake">‹ Tilbake til oversikten</button>`) +
     (logger.length ? logger.map(l => loggKort(l, { laerer: true })).join('') : '<div class="tom">Eleven har ikke levert noen logger ennå.</div>');
   $('#tilbake').onclick = () => visOversikt();
@@ -533,14 +534,15 @@ async function visKlasser() {
           <button class="btn sek liten" data-endreklasse="${k.id}">Endre</button></div></td></tr>
       </tbody></table></div><div class="smaa" style="margin-top:8px">Steng koden når alle elevene har registrert seg, så ingen andre kan bruke den.</div>`, 's12') +
     kort(`Elever i ${esc(k.navn)}`, elever.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Status</th><th>Flytt til klasse</th><th></th></tr></thead><tbody>
-      ${elever.map(e => `<tr><td><b>${esc(e.navn)}</b></td><td>${esc(e.epost)}</td><td>${e.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
+      ${elever.map(e => `<tr><td><div class="w-elevnavn">${elevAvatar(e, 34)}<b>${esc(e.navn)}</b></div></td><td>${esc(e.epost)}</td><td>${e.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
         <td><select class="klassevelger" data-flytt="${e.id}">${klasseValg(e.klasseId)}</select></td>
-        <td><div class="w-knapper"><button class="btn sek liten" data-nullstill="${e.id}">Nytt passord</button>
+        <td><div class="w-knapper"><button class="btn sek liten" data-bilde="${e.id}">${e.bilde ? 'Bytt bilde' : '+ Bilde'}</button><button class="btn sek liten" data-nullstill="${e.id}">Nytt passord</button>
           <button class="btn ${e.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${e.id}" data-status="${e.status}">${e.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div></td></tr>`).join('')}
       </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i denne klassen ennå.</div>', 's12') + `</div>`;
 
   $('#nyklasse').onclick = () => klasseSkjema();
   $('#velgklasse').addEventListener('change', e => { velgKlasse(e.target.value); visKlasser(); });
+  $$('[data-bilde]').forEach(b => b.onclick = () => elevbildeDialog(elever.find(e => e.id === b.dataset.bilde), visKlasser));
   const oppdater = async () => { await tegnMeny(); visKlasser(); };
   $$('[data-godkjenn]').forEach(b => b.onclick = async () => {
     const id = b.dataset.godkjenn;
@@ -624,6 +626,58 @@ async function visLaerere() {
   });
 }
 
+/* ============ Elevbilde (lærer laster opp, med samtykke) ============ */
+// Bildet beskjæres til et kvadrat og gjøres mindre i nettleseren før det sendes (raskere og mindre lagring).
+function lagKvadrat(fil, str = 480) {
+  return new Promise((ok, nei) => {
+    const url = URL.createObjectURL(fil), img = new Image();
+    img.onload = () => {
+      const s = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement('canvas');
+      c.width = c.height = Math.min(str, s);
+      c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(b => b ? ok(b) : nei(new Error('Kunne ikke lese bildet.')), 'image/jpeg', 0.86);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); nei(new Error('Kunne ikke lese bildet. Prøv JPG eller PNG.')); };
+    img.src = url;
+  });
+}
+function elevbildeDialog(e, etter) {
+  let blob = null;
+  const m = modal(`<h2>Bilde av ${esc(e.navn)}</h2>
+    <div class="w-bildevalg"><div id="eb-forh">${elevAvatar(e, 120)}</div>
+      <div><input type="file" id="eb-fil" accept="image/*" hidden><button type="button" class="btn sek" id="eb-velg">Velg eller ta bilde</button>
+        <p class="smaa" style="line-height:1.5;margin:10px 0 0">Bildet beskjæres til et kvadrat. Bare lærere ser det – i klassekart, makkerpar, elevlister og på utskrift. Eleven ser sitt eget bilde under Min konto og kan fjerne det.</p></div></div>
+    <label class="w-lov" style="font-size:13.5px;color:var(--text);margin-top:14px"><input type="checkbox" id="eb-ja"><span><b>Eleven har sagt ja</b> til at bildet brukes i VEKTRA. Det lagres at du bekreftet det, og når.</span></label>
+    <div class="laasfeil" id="eb-feil"></div>
+    <div class="knapper">${e.bilde ? '<button type="button" class="btn fare" id="eb-fjern" style="margin-right:auto">Fjern bildet</button>' : ''}<button type="button" class="btn sek" data-avbryt>Avbryt</button><button class="btn" id="eb-lagre" disabled>Lagre bildet</button></div>`);
+  const feilEl = $('#eb-feil', m.el), lagreBtn = $('#eb-lagre', m.el);
+  const oppdaterKnapp = () => { lagreBtn.disabled = !(blob && $('#eb-ja', m.el).checked); };
+  $('[data-avbryt]', m.el).onclick = m.lukk;
+  $('#eb-velg', m.el).onclick = () => $('#eb-fil', m.el).click();
+  $('#eb-ja', m.el).onchange = oppdaterKnapp;
+  $('#eb-fil', m.el).onchange = async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    feilEl.textContent = '';
+    try { blob = await lagKvadrat(f); $('#eb-forh', m.el).innerHTML = `<img class="kk-ava" src="${URL.createObjectURL(blob)}" style="width:120px;height:120px" alt="">`; }
+    catch (x) { feilEl.textContent = x.message; blob = null; }
+    oppdaterKnapp();
+  };
+  lagreBtn.onclick = async () => {
+    lagreBtn.disabled = true; feilEl.textContent = '';
+    try {
+      const r = await fetch(`/api/elever/${e.id}/bilde`, { method: 'POST', headers: { 'X-VEKTRA': '1', 'X-Samtykke': 'ja', 'Content-Type': 'image/jpeg' }, body: blob, credentials: 'same-origin' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.feil || 'Opplastingen feilet.');
+      m.lukk(); toast('Bildet er lagret.'); etter?.();
+    } catch (x) { feilEl.textContent = x.message; lagreBtn.disabled = false; }
+  };
+  const fj = $('#eb-fjern', m.el);
+  if (fj) fj.onclick = async () => {
+    if (await prov(() => slett(`/elever/${e.id}/bilde`), feilEl)) { m.lukk(); toast('Bildet er fjernet.'); etter?.(); }
+  };
+}
+
 /* ============ Admin: Oppdateringer ============ */
 const tidTekst = (iso) => { if (!iso) return '–'; const d = new Date(iso); return `${visDato(d.toISOString().slice(0, 10))} kl. ${d.toLocaleTimeString('nb-NO', { hour: '2-digit', minute: '2-digit' })}`; };
 async function visOppdateringer() {
@@ -684,9 +738,16 @@ function visKonto() {
     (meg.rolle === 'elev' ? kort('Utstilling', `<label class="w-lov" style="font-size:13px"><input type="checkbox" id="utststd" ${meg.utstStandard ? 'checked' : ''}>
       <span>Kryss av «Kan brukes i utstilling» av seg selv på nye bilder og videoer</span></label>
       <p class="smaa" style="line-height:1.6;margin:10px 0 0">Læreren kan vise bilder og videoer fra loggen din i en utstilling, for eksempel på åpen dag. Navnet ditt vises aldri. Du kan alltid ta bort haken på et bilde i loggboka.</p>`, 's6') : '') +
+    (meg.rolle === 'elev' && meg.bilde ? kort('Bildet ditt', `<div class="w-elevnavn">${elevAvatar(meg, 72)}<p class="smaa" style="line-height:1.6;margin:0">Læreren har lagt inn dette bildet av deg etter at du sa ja. Bare lærerne ser det, i klassekart og elevlister. Du kan fjerne det når som helst.</p></div>
+      <div class="w-knapper" style="justify-content:flex-start;margin-top:12px"><button class="btn fare liten" id="fjernbilde">Fjern bildet mitt</button></div>`, 's6') : '') +
     kort('Om VEKTRA på nett', `<p class="smaa" style="line-height:1.6">Alt du lagrer her, lagres på VEKTRA-serveren. Du trenger ikke installere noe, og du kan bruke PC, Mac, Chromebook, nettbrett eller mobil.${meg.rolle === 'elev' ? ' Glemt passordet? Spør læreren om et nytt.' : ''}</p>`, 's6') + `</div>`;
   $('#byttpw').onclick = () => visByttPassord(false);
   $('#ut2').onclick = loggUt;
+  const fb = $('#fjernbilde');
+  if (fb) fb.onclick = async () => {
+    if (!await bekreft('Bildet slettes fra VEKTRA. Læreren ser bare initialene dine etterpå.', { ja: 'Fjern bildet', fare: true })) return;
+    if (await prov(() => slett('/meg/bilde'))) { meg.bilde = null; toast('Bildet er fjernet.'); visKonto(); }
+  };
   const std = $('#utststd');
   if (std) std.onchange = async () => {
     const r = await prov(() => patch('/meg', { utstStandard: std.checked }));

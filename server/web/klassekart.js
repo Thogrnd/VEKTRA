@@ -334,7 +334,9 @@ function kkUtskrift(html) {
   document.body.appendChild(u); document.body.classList.add('skriver-kk');
   const ferdig = () => { document.body.classList.remove('skriver-kk'); u.remove(); window.removeEventListener('afterprint', ferdig); };
   window.addEventListener('afterprint', ferdig);
-  setTimeout(() => window.print(), 300);   // gi bildene tid til å laste
+  // vent til elevbildene er lastet før utskriften starter
+  const bilder = $$('img', u).map(i => i.complete ? null : new Promise(ok => { i.onload = i.onerror = ok; })).filter(Boolean);
+  Promise.race([Promise.all(bilder), new Promise(ok => setTimeout(ok, 4000))]).then(() => setTimeout(() => window.print(), 100));
 }
 function kkSkrivUt(S) {
   const k = S.klasser.find(x => x.id === valgtKlasse);

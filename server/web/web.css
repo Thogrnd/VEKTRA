@@ -206,3 +206,10 @@ body{background-attachment:fixed}
   #kk-utskrift .elevchip{background:#fff;border-color:#bbb;color:#111}
   @page{size:A4 landscape;margin:12mm}
 }
+
+/* Elevbilder */
+.w-elevnavn{display:flex;align-items:center;gap:10px}
+.w-elevtopp{float:right;margin-left:16px}
+.w-bildevalg{display:flex;gap:18px;align-items:center}
+.w-bildevalg .kk-ava{box-shadow:0 0 0 3px var(--card2),0 0 0 5px rgba(163,92,255,.5)}
+@media print{#kk-utskrift .kk-ava{-webkit-print-color-adjust:exact;print-color-adjust:exact}}

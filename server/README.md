@@ -17,6 +17,7 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
 
 - **Utstilling** (Lærer → Utstilling): bilder og videoer fra leverte logger, uten navn, samlet til en presentasjon i fullskjerm (forside, bilder, video, sluttside, automatisk avspilling). Bare det eleven har krysset av for («Kan brukes i utstilling»), vises. Testmodus under Admin → Innstillinger lar administratoren gi lov på vegne av elever, og det lagres hvem som gjorde det.
 - **Klassekart** (Lærer → Klassekart, bare lærere): rom med pulter, ganger, dobbeltpulter og 8 farger (felles for alle lærere), flere oppsett per klasse og rom, dra/klikk elever, tilfeldig plassering med faste plasser, fravær og regler, vis på tavla (også snudd), utskrift på A4. Fanen **Makkerpar**: grupper på 2–5 med regler om hvem som ikke skal være sammen.
+- **Elevbilder**: læreren laster opp under Klasser og elever og bekrefter at eleven har sagt ja (lagres hvem og når). Bildet beskjæres til kvadrat i nettleseren. Bare lærere ser det (klassekart, makkerpar, elevlister, Lærerens oversikt, utskrift); eleven ser sitt eget under Min konto og kan fjerne det selv. Aldri med i utstillinger.
 
 **Ikke laget ennå:** Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS). Modulene flyttes over én og én.
 

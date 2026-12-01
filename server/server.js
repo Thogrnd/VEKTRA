@@ -89,8 +89,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const krevAdmin = (b) => { if (!b || b.rolle !== 'admin') feil(403, 'Bare for administrator.'); };
   const krevElev = (b) => { if (!b || b.rolle !== 'elev') feil(403, 'Bare for elever.'); };
 
+  // elevbilde: bare lærere (og eleven selv) får adressen; ?v= gjør at nettleseren henter nytt bilde når det byttes
+  const bildeUrl = (id) => { const r = db.prepare('SELECT samtykke_tid FROM elevbilder WHERE elev_id = ?').get(id); return r ? `/api/elevbilde/${id}?v=${encodeURIComponent(r.samtykke_tid)}` : null; };
   const brukerUt = (b) => ({ id: b.id, rolle: b.rolle, navn: b.navn, epost: b.epost, klasseId: b.klasse_id || null,
-    status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet, utstStandard: !!b.utst_standard });
+    status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet, utstStandard: !!b.utst_standard, bilde: b.rolle === 'elev' ? bildeUrl(b.id) : null });
   const klasseUt = (k) => ({ id: k.id, navn: k.navn, skolear: k.skolear, kode: k.kode, kodeAktiv: !!k.kode_aktiv, opprettet: k.opprettet });
   const loggUt = (l, medElev) => {
     const ut = { ...JSON.parse(l.data), id: l.id, dato: l.dato, status: l.status, levert: l.levert, opprettet: l.opprettet, endret: l.endret,
@@ -553,6 +555,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     krevLaerer(meg);
     const e = hentElev(p.id);
     if (e.status !== 'venter') feil(400, 'Bare kontoer som venter på godkjenning kan avvises. Bruk «Steng» for andre.');
+    slettElevbilde(e.id);
     db.prepare('DELETE FROM brukere WHERE id = ?').run(e.id);
     return { ok: true };
   });
@@ -637,7 +640,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
         SUM(CASE WHEN l.id IS NOT NULL AND l.tilbakemelding IS NULL THEN 1 ELSE 0 END) AS utenTilbakemelding
       FROM brukere b LEFT JOIN logger l ON l.elev_id = b.id AND l.levert IS NOT NULL
       WHERE b.rolle = 'elev' AND b.klasse_id = ? AND b.status != 'venter'
-      GROUP BY b.id ORDER BY b.navn COLLATE NOCASE`).all(p.klasse);
+      GROUP BY b.id ORDER BY b.navn COLLATE NOCASE`).all(p.klasse).map(r => ({ ...r, bilde: bildeUrl(r.id) }));
   });
 
   rute('POST', '/api/logger', async ({ req, meg }) => {
@@ -699,6 +702,54 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const tb = t ? JSON.stringify({ tekst: t, av: meg.id, avNavn: meg.navn, dato: new Date().toISOString().slice(0, 10) }) : null;
     db.prepare('UPDATE logger SET tilbakemelding = ? WHERE id = ?').run(tb, l.id);
     return loggUt(db.prepare('SELECT l.*, b.navn AS elev_navn FROM logger l JOIN brukere b ON b.id = l.elev_id WHERE l.id = ?').get(l.id), true);
+  });
+
+  /* --- elevbilder --- */
+  const BILDETYPER = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  function slettElevbilde(elevId) {
+    const r = db.prepare('SELECT fil FROM elevbilder WHERE elev_id = ?').get(elevId);
+    if (!r) return false;
+    db.prepare('DELETE FROM elevbilder WHERE elev_id = ?').run(elevId);
+    fs.rm(path.join(mediaMappe, path.basename(r.fil)), { force: true }, () => {});
+    return true;
+  }
+  // Læreren laster opp bilde av eleven. Krever at læreren bekrefter samtykke (X-Samtykke: ja).
+  rute('POST', '/api/elever/:id/bilde', ({ req, meg, p }) => new Promise((ok, nei) => {
+    if (!erLaerer(meg)) return nei(new Feil(403, 'Bare for lærere.'));
+    const e = db.prepare("SELECT id FROM brukere WHERE id = ? AND rolle = 'elev'").get(p.id);
+    if (!e) return nei(new Feil(404, 'Fant ikke eleven.'));
+    if (req.headers['x-samtykke'] !== 'ja') return nei(new Feil(400, 'Bekreft at eleven har samtykket før du laster opp bildet.'));
+    const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const ext = BILDETYPER[mime];
+    if (!ext) return nei(new Feil(415, 'Bruk et bilde i JPG, PNG eller WEBP.'));
+    const maks = 5e6;
+    if (Number(req.headers['content-length'] || 0) > maks) return nei(new Feil(413, 'Bildet er for stort (maks 5 MB).'));
+    const fil = `elev-${crypto.randomBytes(12).toString('base64url')}.${ext}`;
+    const sti = path.join(mediaMappe, fil);
+    const ut = fs.createWriteStream(sti, { flags: 'wx' });
+    let str = 0, avbrutt = false;
+    const avbryt = (f) => { if (avbrutt) return; avbrutt = true; ut.destroy(); fs.rm(sti, { force: true }, () => {}); req.resume(); nei(f); };
+    req.on('data', b => { str += b.length; if (str > maks) avbryt(new Feil(413, 'Bildet er for stort (maks 5 MB).')); });
+    req.on('error', () => avbryt(new Feil(400, 'Opplastingen ble avbrutt.')));
+    req.pipe(ut);
+    ut.on('error', () => avbryt(new Feil(500, 'Kunne ikke lagre bildet.')));
+    ut.on('finish', () => {
+      if (avbrutt) return;
+      if (!str) return avbryt(new Feil(400, 'Bildet er tomt.'));
+      slettElevbilde(e.id);
+      db.prepare('INSERT INTO elevbilder (elev_id, fil, mime, bytes, samtykke_av, samtykke_tid) VALUES (?, ?, ?, ?, ?, ?)').run(e.id, fil, mime, str, meg.id, A.naa());
+      ok({ ok: true, bilde: bildeUrl(e.id) });
+    });
+  }));
+  rute('DELETE', '/api/elever/:id/bilde', ({ meg, p }) => { krevLaerer(meg); return { ok: true, slettet: slettElevbilde(p.id) }; });
+  // Eleven kan selv fjerne bildet (trekke samtykket)
+  rute('DELETE', '/api/meg/bilde', ({ meg }) => { krevElev(meg); return { ok: true, slettet: slettElevbilde(meg.id) }; });
+  // Bare lærere og eleven selv får se bildet
+  rute('GET', '/api/elevbilde/:id', ({ meg, p, req, res }) => {
+    if (!erLaerer(meg) && meg.id !== p.id) feil(404, 'Fant ikke bildet.');
+    const r = db.prepare('SELECT * FROM elevbilder WHERE elev_id = ?').get(p.id) || feil(404, 'Fant ikke bildet.');
+    sendFil(req, res, path.join(mediaMappe, path.basename(r.fil)), r.mime, r.bytes);
+    return null;
   });
 
   /* --- media --- */

@@ -324,3 +324,42 @@ test('klassekart: rom, oppsett og regler bare for lærere', async () => {
   assert.equal((await admin.del(`/api/rom/${rom.id}`)).status, 200);
   assert.equal((await admin.get(`/api/oppsett?klasse=${klasse.id}&rom=${rom.id}`)).data.length, 0);
 });
+
+test('elevbilder: lærer laster opp med samtykke, bare lærere og eleven selv ser bildet', async () => {
+  const jpg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  assert.equal((await elev1.kall('POST', `/api/elever/${elev1Id}/bilde`, jpg, { 'content-type': 'image/jpeg', 'x-samtykke': 'ja' })).status, 403);
+  assert.equal((await admin.kall('POST', `/api/elever/${elev1Id}/bilde`, jpg, { 'content-type': 'image/jpeg' })).status, 400);   // mangler samtykke
+  assert.equal((await admin.kall('POST', `/api/elever/${elev1Id}/bilde`, jpg, { 'content-type': 'image/gif', 'x-samtykke': 'ja' })).status, 415);
+  const r = await admin.kall('POST', `/api/elever/${elev1Id}/bilde`, jpg, { 'content-type': 'image/jpeg', 'x-samtykke': 'ja' });
+  assert.equal(r.status, 200);
+  const url = r.data.bilde;
+  assert.match(url, /^\/api\/elevbilde\//);
+  // lærer og eleven selv ser bildet, andre elever og fremmede ikke
+  assert.equal((await admin.get(url)).status, 200);
+  const kari = klient(); await kari.post('/api/logginn', { epost: 'kari@test.no', passord: 'karis-passord' });
+  assert.equal((await kari.get(url)).status, 200);
+  assert.equal((await elev1.get(url)).status, 200);
+  assert.equal((await fremmed.get(url)).status, 401);
+  const elev3 = klient();
+  await admin.patch(`/api/klasser/${klasse.id}`, { kodeAktiv: true });
+  const k = (await admin.get('/api/klasser')).data.find(x => x.id === klasse.id);
+  await elev3.post('/api/registrer', { navn: 'Testelev3', epost: 'e3@test.no', passord: 'passord-3', klassekode: k.kode });
+  const e3 = (await admin.get(`/api/elever?status=venter`)).data.find(e => e.navn === 'Testelev3');
+  await admin.post(`/api/elever/${e3.id}/godkjenn`);
+  await elev3.post('/api/logginn', { epost: 'e3@test.no', passord: 'passord-3' });
+  assert.equal((await elev3.get(url)).status, 404);
+  // bildet følger med i elevlista for lærere, og eleven ser sitt eget på /api/meg
+  assert.equal((await admin.get(`/api/elever?klasse=${klasse.id}`)).data.find(e => e.id === elev1Id).bilde, url);
+  assert.equal((await elev1.get('/api/meg')).data.bruker.bilde, url);
+  assert.equal((await elev3.get('/api/meg')).data.bruker.bilde, null);
+  // eleven fjerner bildet selv
+  assert.equal((await elev1.del('/api/meg/bilde')).data.slettet, true);
+  assert.equal((await admin.get(url)).status, 404);
+  assert.equal((await elev1.get('/api/meg')).data.bruker.bilde, null);
+  // elevbilder kan ikke hentes som vanlige mediefiler
+  const r2 = await admin.kall('POST', `/api/elever/${elev1Id}/bilde`, jpg, { 'content-type': 'image/jpeg', 'x-samtykke': 'ja' });
+  const fil = (await admin.get(`/api/elever?klasse=${klasse.id}`)).data.find(e => e.id === elev1Id).bilde;
+  assert.ok(fil);
+  assert.equal((await admin.del(`/api/elever/${elev1Id}/bilde`)).data.slettet, true);
+  assert.equal(r2.status, 200);
+});
