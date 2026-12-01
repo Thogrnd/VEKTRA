@@ -213,25 +213,48 @@ const IKON = {
   oversikt: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   klasse: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 4 6"/>',
   laerer: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-  konto: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  admin: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  innst: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  konto: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   ut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'
 };
 const SIDER = {
-  loggbok: { navn: 'Min loggbok', ikon: 'bok', vis: () => meg.rolle === 'elev', tegn: () => visMinLoggbok() },
-  oversikt: { navn: 'Lærerens oversikt', ikon: 'oversikt', vis: erLaerer, tegn: () => visOversikt() },
-  klasser: { navn: 'Klasser og elever', ikon: 'klasse', vis: erLaerer, tegn: () => visKlasser() },
-  laerere: { navn: 'Lærere', ikon: 'laerer', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
-  konto: { navn: 'Min konto', ikon: 'konto', vis: () => true, tegn: () => visKonto() }
+  loggbok: { navn: 'Min loggbok', vis: () => meg.rolle === 'elev', tegn: () => visMinLoggbok() },
+  oversikt: { navn: 'Lærerens oversikt', vis: erLaerer, tegn: () => visOversikt() },
+  klasser: { navn: 'Klasser og elever', vis: erLaerer, tegn: () => visKlasser() },
+  laerere: { navn: 'Lærere', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
+  konto: { navn: 'Min konto', vis: () => true, tegn: () => visKonto() }
 };
+/* Moduler med undermenyer. Nye undermenyer legges til i «sider». Admin vises bare for administratoren. */
+const MODULER = [
+  { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser'] },
+  { id: 'elevmappe', navn: 'Elevmappe', ikon: 'bok', sider: ['oversikt', 'loggbok'] },
+  { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere'] }
+];
+let lukkede = new Set();
+try { lukkede = new Set(JSON.parse(localStorage.getItem('vektra.lukkede') || '[]')); } catch {}
 async function tegnMeny() {
   let venter = 0;
   if (erLaerer()) venter = (await prov(() => hent('/elever?status=venter')) || []).length;
-  const knapp = (id, s) => `<button class="mi ${id === aktiv ? 'aktiv' : ''}" data-side="${id}"><svg viewBox="0 0 24 24">${IKON[s.ikon]}</svg><span class="lbl">${esc(s.navn)}</span>${id === 'klasser' && venter ? `<span class="tall" title="Venter på godkjenning">${venter}</span>` : ''}</button>`;
-  $('#nav').innerHTML = `<div class="seksjon">${meg.rolle === 'elev' ? 'Elevmappe' : 'Lærer'}</div>` +
-    Object.entries(SIDER).filter(([, s]) => s.vis()).map(([id, s]) => knapp(id, s)).join('') +
-    `<button class="mi" id="loggut"><svg viewBox="0 0 24 24">${IKON.ut}</svg><span class="lbl">Logg ut</span></button>`;
-  $$('#nav [data-side]').forEach(b => b.onclick = () => { aktiv = b.dataset.side; location.hash = aktiv; tegnMeny(); visSide();
-    if (matchMedia('(max-width:820px)').matches) $('#side').classList.add('smal'); });
+  const tall = (id) => id === 'laerer' && venter ? `<span class="tall" title="Elever som venter på godkjenning">${venter}</span>` : '';
+  const pil = '<svg class="pil" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
+  const moduler = MODULER.map(m => ({ ...m, sider: m.sider.filter(id => SIDER[id].vis()) })).filter(m => m.sider.length);
+  $('#nav').innerHTML = `<div class="seksjon">Moduler</div>` +
+    moduler.map(m => {
+      const apen = !lukkede.has(m.id) || m.sider.includes(aktiv);
+      return `<button class="mi modul ${apen ? 'apen' : ''}" data-modul="${m.id}"><svg viewBox="0 0 24 24">${IKON[m.ikon]}</svg><span class="lbl">${esc(m.navn)}</span>${tall(m.id)}${pil}</button>
+        <div class="sub ${apen ? 'vis' : ''}">${m.sider.map(id => `<button class="si ${id === aktiv ? 'aktiv' : ''}" data-side="${id}">${esc(SIDER[id].navn)}</button>`).join('')}</div>`;
+    }).join('') +
+    `<div class="seksjon">Konto</div>
+    <button class="mi ${aktiv === 'konto' ? 'aktiv' : ''}" data-side="konto"><svg viewBox="0 0 24 24">${IKON.konto}</svg><span class="lbl">Min konto</span></button>
+    <button class="mi" id="loggut"><svg viewBox="0 0 24 24">${IKON.ut}</svg><span class="lbl">Logg ut</span></button>`;
+  $$('#nav [data-side]').forEach(b => b.onclick = () => { aktiv = b.dataset.side; location.hash = aktiv; tegnMeny(); visSide(); });
+  $$('#nav [data-modul]').forEach(b => b.onclick = () => {
+    const id = b.dataset.modul;
+    lukkede.has(id) ? lukkede.delete(id) : lukkede.add(id);
+    try { localStorage.setItem('vektra.lukkede', JSON.stringify([...lukkede])); } catch {}
+    b.classList.toggle('apen'); b.nextElementSibling.classList.toggle('vis');
+  });
   $('#loggut').onclick = loggUt;
 }
 function visSide() { $('#innhold').innerHTML = '<div class="tom">Laster …</div>'; SIDER[aktiv].tegn(); window.scrollTo(0, 0); }
