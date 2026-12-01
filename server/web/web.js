@@ -310,7 +310,7 @@ function loggSkjema(logg) {
           <div class="lg-knapper" style="justify-content:flex-start;margin-top:0"><button type="button" class="btn sek" id="lg-bilde">+ Bilde</button><button type="button" class="btn sek" id="lg-video">+ Video</button></div>
           <input type="file" id="lg-bildefil" accept="image/jpeg,image/png,image/webp" multiple hidden><input type="file" id="lg-videofil" accept="video/mp4,video/webm,video/quicktime" hidden>
           <div class="lg-mediarad" id="lg-media"></div><div id="lg-last"></div>
-          <div class="smaa">Ta bilder av arbeidet, ikke av personer. Video kan være maks ${LG_MAKS_VIDEO / 60} minutter.</div>
+          <div class="smaa">Ta bilder av arbeidet, ikke av personer. Skriv gjerne en kort tekst under hvert bilde eller video. Video kan være maks ${LG_MAKS_VIDEO / 60} minutter.</div>
         </div>
         <div class="av-skille">Refleksjon</div>
         <label class="felt"><span>Hva gikk bra?</span><textarea name="bra">${esc(v.bra)}</textarea></label>
@@ -327,7 +327,8 @@ function loggSkjema(logg) {
         <div class="knapper">${ny ? '' : '<button type="button" class="btn fare" data-slett style="margin-right:auto">Slett</button>'}
           <button type="button" class="btn sek" data-avbryt>Avbryt</button>
           <button type="button" class="btn sek" data-utkast>Lagre utkast</button>
-          <button class="btn" type="submit">Lagre logg</button></div>
+          <button type="button" class="btn sek" data-lagre>Lagre logg</button>
+          <button class="btn" type="submit" title="Lagrer loggen og sender den til læreren med en gang">Lagre og lever</button></div>
       </form>`, { bred: true });
     const f = $('#lgskjema', m.el), feil = $('#mfeil', m.el);
     const lukk = (verdi) => { m.lukk(); res(verdi); };
@@ -380,7 +381,7 @@ function loggSkjema(logg) {
     $('#lg-bildefil', m.el).onchange = e => { lastOppFiler([...e.target.files]); e.target.value = ''; };
     $('#lg-videofil', m.el).onchange = e => { lastOppFiler([...e.target.files]); e.target.value = ''; };
 
-    const lagre = async (status) => {
+    const lagre = async (status, lever = false) => {
       if (laster) { feil.textContent = 'Vent til opplastingen er ferdig.'; return; }
       const ut = { ...v, dato: f.dato.value || idag(), timer: f.timer.value === '' ? '' : Number(f.timer.value), gjort: f.gjort.value.trim(), bra: f.bra.value.trim(),
         vanskelig: f.vanskelig.value.trim(), neste: f.neste.value.trim(), kompmal: f.kompmal.value, status };
@@ -389,9 +390,16 @@ function loggSkjema(logg) {
         if (!ut.vurdering) { feil.textContent = 'Velg hvordan du synes det gikk (1–6).'; return; }
       }
       const r = await prov(() => ny ? post('/logger', ut) : put('/logger/' + logg.id, ut), feil);
-      if (r) { toast(status === 'utkast' ? 'Utkastet er lagret.' : 'Loggen er lagret. Husk å levere når læreren skal se den.'); lukk(true); }
+      if (!r) return;
+      if (lever) {
+        const l = await prov(() => post('/logger/lever', { ider: [r.id] }), feil);
+        if (!l) { lukk(true); toast('Loggen er lagret, men ble ikke levert. Prøv «Lever til læreren».', true); return; }
+        toast('Loggen er lagret og levert til læreren.'); lukk(true); return;
+      }
+      toast(status === 'utkast' ? 'Utkastet er lagret.' : 'Loggen er lagret. Husk å levere når læreren skal se den.'); lukk(true);
     };
-    f.onsubmit = e => { e.preventDefault(); lagre('ferdig'); };
+    f.onsubmit = e => { e.preventDefault(); lagre('ferdig', true); };
+    $('[data-lagre]', m.el).onclick = () => lagre('ferdig');
     $('[data-utkast]', m.el).onclick = () => lagre('utkast');
     $('[data-avbryt]', m.el).onclick = () => lukk(false);
     const sb = $('[data-slett]', m.el);
