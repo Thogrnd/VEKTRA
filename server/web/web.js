@@ -1,0 +1,559 @@
+/* VEKTRA i nettleseren (VEKTRA 2.0) – innlogging, klasser og elever, loggbok og Lærerens oversikt.
+   Snakker med VEKTRA-serveren via /api. Andre moduler flyttes over senere. */
+'use strict';
+
+/* ============ Hjelpefunksjoner (som i core.js) ============ */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const idag = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const visDato = (s) => { if (!s) return '–'; const [y, m, d] = String(s).slice(0, 10).split('-'); return `${d}.${m}.${y}`; };
+const DAGER = ['søndag', 'mandag', 'tirsdag', 'onsdag', 'torsdag', 'fredag', 'lørdag'];
+const dagNavn = (s) => { const d = new Date(s + 'T12:00'); return `${DAGER[d.getDay()][0].toUpperCase()}${DAGER[d.getDay()].slice(1)} ${visDato(s)}`; };
+const initialer = (t) => String(t || '?').trim().split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase() || '?';
+const st = (t, k) => `<span class="status st-${k}">${esc(t)}</span>`;
+const tall = (n) => String(Math.round(n * 10) / 10).replace('.', ',');
+const storForbokstav = (t) => t ? t[0].toUpperCase() + t.slice(1) : t;
+
+const LG_VURDERING = ['Jeg fikk det ikke til ennå', 'Jeg fikk til litt, med mye hjelp', 'Jeg fikk det til med noe hjelp',
+  'Jeg fikk det til selv', 'Jeg fikk det til selv, og resultatet ble godt', 'Jeg mestrer det og kan hjelpe andre'];
+const LG_VURD_KL = ['hoy', 'hoy', 'pa', 'gul', 'ok', 'ok'];
+const LG_MAKS_VIDEO = 120;   // sekunder
+/* Kompetansemål fra læreplanen BAT01-03 (udir.no/lk20/bat01-03), ordrett – samme liste som i PC-programmet */
+const LG_KOMPMAL = {
+  'Praktisk yrkesutøvelse': ['forstå og arbeide etter tegninger og beskrivelser', 'tegne skisser og konstruksjoner i målestokk',
+    'velge og bruke maskiner og verktøy til ulike arbeidsoppdrag og følge anvisning for bruk og håndtering',
+    'montere og bruke arbeidsplattformer opp til 5 meter og gjennomføre risikotiltak ved arbeid i høyden',
+    'velge ut og bruke personlig verneutstyr og vurdere konsekvenser av feilbruk', 'velge og bruke materialer med hensyn til bærekraft og ulike byggetradisjoner',
+    'oppbevare, beregne og behandle materialer på en miljøvennlig, faglig og økonomisk måte', 'bruke digitale ressurser til å beregne, måle opp og merke etter beskrivelse og tegning',
+    'bruke enkel tredimensjonal modellering i arbeidsoppdrag', 'utforske og presentere kjennetegn ved kulturarv og byggeskikk', 'planlegge og bygge en konstruksjon',
+    'beskrive hvilke krav og forventninger samfunnet stiller til en profesjonell yrkesutøver, og reflektere over egen praksis'],
+  'Arbeidsmiljø og dokumentasjon': ['vurdere risiko og utføre forebyggende tiltak',
+    'gjennomføre og dokumentere arbeid i samsvar med gjeldende bestemmelser for helse, miljø og sikkerhet, og rapportere om uønskede hendelser',
+    'utføre livreddende førstehjelp', 'gjøre rede for varme arbeider som brannårsak, gjennomføre sikkerhetstiltak og hindre brann',
+    'anvende sikkerhetsdatablad og følge anvisninger ved bruk av kjemikalier', 'beskrive og bruke arbeidsteknikker og arbeidsstillinger som forebygger helseskader',
+    'gjøre rede for betydningen av orden på bygge- og anleggsplasser og følge rutiner for dette',
+    'vurdere risiko og følge rutiner for å stroppe, anhuke og gi signal ved lasting og lossing', 'planlegge, gjennomføre, vurdere og dokumentere eget arbeid',
+    'vedlikeholde maskiner og verktøy', 'kildesortere avfall etter gitte retningslinjer og reflektere over konsekvenser av feilhåndtering av avfall',
+    'kommunisere og formidle budskap tilpasset ulike målgrupper', 'forstå og bruke fagterminologi i samhandling med ulike målgrupper',
+    'vurdere hvordan miljø- og klimaendringer påvirker bygg- og anleggsbransjen',
+    'gjøre rede for og vurdere hvordan partene i arbeidslivet samarbeider for å utvikle et bedre arbeidsliv']
+};
+
+/* ============ Kontakt med serveren ============ */
+class ApiFeil extends Error { constructor(status, melding) { super(melding); this.status = status; } }
+async function api(metode, sti, body) {
+  const h = {};
+  if (metode !== 'GET') h['X-VEKTRA'] = '1';
+  if (body !== undefined) h['Content-Type'] = 'application/json';
+  let r;
+  try { r = await fetch('/api' + sti, { method: metode, headers: h, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' }); }
+  catch { throw new ApiFeil(0, 'Får ikke kontakt med VEKTRA-serveren. Sjekk nettet og prøv igjen.'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    if (r.status === 401 && meg && sti !== '/logginn') { meg = null; visInngang('logginn', 'Du er logget ut. Logg inn på nytt.'); }
+    throw new ApiFeil(r.status, data.feil || 'Noe gikk galt.');
+  }
+  return data;
+}
+const hent = (s) => api('GET', s), post = (s, b = {}) => api('POST', s, b), put = (s, b) => api('PUT', s, b), patch = (s, b) => api('PATCH', s, b), slett = (s) => api('DELETE', s);
+
+/* Last opp én fil med fremdrift */
+function lastOpp(fil, fremdrift) {
+  return new Promise((ok, nei) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/media');
+    x.setRequestHeader('X-VEKTRA', '1');
+    x.setRequestHeader('Content-Type', fil.type || 'application/octet-stream');
+    x.upload.onprogress = e => { if (e.lengthComputable) fremdrift(e.loaded / e.total); };
+    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status === 200 ? ok(d) : nei(new ApiFeil(x.status, d.feil || 'Opplastingen feilet.')); };
+    x.onerror = () => nei(new ApiFeil(0, 'Opplastingen ble avbrutt. Sjekk nettet.'));
+    x.send(fil);
+  });
+}
+const mediaUrl = (fil) => '/api/media/' + encodeURIComponent(fil);
+
+/* ============ Dialoger og meldinger ============ */
+function modal(html, { bred = false } = {}) {
+  const bak = document.createElement('div');
+  bak.className = 'modalbak';
+  bak.innerHTML = `<div class="modal ${bred ? 'bred' : ''}" role="dialog">${html}</div>`;
+  document.body.appendChild(bak);
+  const lukk = () => { bak.remove(); document.removeEventListener('keydown', escTast); };
+  const escTast = e => { if (e.key === 'Escape') lukk(); };
+  document.addEventListener('keydown', escTast);
+  return { el: bak.firstElementChild, lukk };
+}
+function bekreft(tekst, { ja = 'Ja', nei = 'Avbryt', fare = false, tittel = 'Er du sikker?' } = {}) {
+  return new Promise(res => {
+    const m = modal(`<h2>${esc(tittel)}</h2><p>${tekst}</p><div class="knapper"><button class="btn sek" data-v="0">${esc(nei)}</button><button class="btn ${fare ? 'fare' : ''}" data-v="1">${esc(ja)}</button></div>`);
+    m.el.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (b) { m.lukk(); res(b.dataset.v === '1'); } });
+  });
+}
+function info(tittel, html) {
+  const m = modal(`<h2>${esc(tittel)}</h2>${html}<div class="knapper"><button class="btn" data-ok>OK</button></div>`);
+  $('[data-ok]', m.el).onclick = m.lukk;
+}
+let toastTimer;
+function toast(t, feil = false) {
+  $$('.toast').forEach(x => x.remove());
+  const el = document.createElement('div'); el.className = 'toast' + (feil ? ' feil' : ''); el.textContent = t;
+  document.body.appendChild(el);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), feil ? 6000 : 2600);
+}
+const sidehode = (tittel, tekst = '', verktoy = '') =>
+  `<div class="sidehode"><div><h1>${esc(tittel)}</h1>${tekst ? `<p>${tekst}</p>` : ''}</div>${verktoy ? `<div class="verktoy">${verktoy}</div>` : ''}</div>`;
+const kort = (tittel, innhold, kl = 's12') => `<div class="kort ${kl}"><div class="kort-tittel" style="font-weight:700;margin-bottom:12px">${tittel}</div>${innhold}</div>`;
+/* Kjør en handling og vis feilen som melding hvis noe går galt */
+async function prov(fn, feilEl) {
+  try { return await fn(); }
+  catch (e) { if (feilEl) feilEl.textContent = e.message; else toast(e.message, true); return undefined; }
+}
+
+/* ============ Tilstand ============ */
+let meg = null;            // innlogget bruker
+let minKlasse = null;      // elevens klasse
+let aktiv = '';            // side som vises
+let valgtKlasse = '';      // lærerens valgte klasse
+const erLaerer = () => meg && (meg.rolle === 'laerer' || meg.rolle === 'admin');
+
+/* ============ Innlogging og registrering ============ */
+function visInngang(hva = 'logginn', melding = '') {
+  $('#app').classList.add('skjult');
+  const el = $('#inngang'); el.classList.remove('skjult');
+  const topp = `<div class="brand"><span class="logo">V</span><div><b>VEKTRA</b><small>Retning · Fremdrift · Kontroll</small></div></div>`;
+  if (hva === 'logginn') {
+    el.innerHTML = `<form class="w-boks" id="f">${topp}<h1>Logg inn</h1><p>Bruk e-posten og passordet du registrerte deg med.</p>
+      ${melding ? `<div class="w-ok">${esc(melding)}</div>` : ''}
+      <label class="felt"><span>E-post</span><input type="email" name="epost" autocomplete="username" required></label>
+      <label class="felt"><span>Passord</span><input type="password" name="passord" autocomplete="current-password" required></label>
+      <div class="laasfeil" id="feil"></div><button class="btn">Logg inn</button>
+      <button type="button" class="w-lenke" id="tilreg">Ny elev? Registrer deg med klassekoden</button></form>`;
+    $('#tilreg').onclick = () => visInngang('registrer');
+    $('#f').onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      const r = await prov(() => post('/logginn', { epost: f.epost.value, passord: f.passord.value }), $('#feil'));
+      if (r) { await startApp(); }
+    };
+  } else {
+    el.innerHTML = `<form class="w-boks" id="f">${topp}<h1>Registrer deg</h1><p>Klassekoden får du av læreren. Når du har registrert deg, må læreren godkjenne kontoen før du kan logge inn.</p>
+      <label class="felt"><span>Fornavn</span><input type="text" name="navn" autocomplete="given-name" maxlength="60" required></label>
+      <label class="felt"><span>E-post</span><input type="email" name="epost" autocomplete="email" required></label>
+      <label class="felt"><span>Klassekode</span><input type="text" name="kode" autocomplete="off" maxlength="12" style="text-transform:uppercase;letter-spacing:2px" required></label>
+      <label class="felt"><span>Velg passord (minst 8 tegn)</span><input type="password" name="p1" autocomplete="new-password" minlength="8" required></label>
+      <label class="felt"><span>Skriv passordet en gang til</span><input type="password" name="p2" autocomplete="new-password" minlength="8" required></label>
+      <div class="laasfeil" id="feil"></div><button class="btn">Registrer meg</button>
+      <button type="button" class="w-lenke" id="tillogg">Har du allerede en konto? Logg inn</button></form>`;
+    $('#tillogg').onclick = () => visInngang('logginn');
+    $('#f').onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      if (f.p1.value !== f.p2.value) { $('#feil').textContent = 'Passordene er ikke like.'; return; }
+      const r = await prov(() => post('/registrer', { navn: f.navn.value, epost: f.epost.value, klassekode: f.kode.value, passord: f.p1.value }), $('#feil'));
+      if (r) visInngang('logginn', r.melding);
+    };
+  }
+  setTimeout(() => $('#inngang input')?.focus(), 30);
+}
+
+function visByttPassord(tvunget) {
+  const html = `<h2>${tvunget ? 'Velg et nytt passord' : 'Bytt passord'}</h2>
+    ${tvunget ? '<p>Du har fått et midlertidig passord. Velg ditt eget passord før du fortsetter.</p>' : ''}
+    <form id="bp"><label class="felt"><span>${tvunget ? 'Midlertidig passord' : 'Nåværende passord'}</span><input type="password" name="g" autocomplete="current-password" required></label>
+    <label class="felt"><span>Nytt passord (minst 8 tegn)</span><input type="password" name="n1" autocomplete="new-password" minlength="8" required></label>
+    <label class="felt"><span>Nytt passord en gang til</span><input type="password" name="n2" autocomplete="new-password" minlength="8" required></label>
+    <div class="laasfeil" id="bpfeil"></div>
+    <div class="knapper">${tvunget ? '<button type="button" class="btn sek" data-ut>Logg ut</button>' : '<button type="button" class="btn sek" data-avbryt>Avbryt</button>'}<button class="btn">Lagre passord</button></div></form>`;
+  const m = modal(html);
+  if (tvunget) $('[data-ut]', m.el).onclick = async () => { m.lukk(); await loggUt(); };
+  else $('[data-avbryt]', m.el).onclick = m.lukk;
+  $('#bp', m.el).onsubmit = async e => {
+    e.preventDefault(); const f = e.target;
+    if (f.n1.value !== f.n2.value) { $('#bpfeil', m.el).textContent = 'De nye passordene er ikke like.'; return; }
+    const r = await prov(() => post('/meg/passord', { gammelt: f.g.value, nytt: f.n1.value }), $('#bpfeil', m.el));
+    if (r) { m.lukk(); toast('Passordet er byttet.'); if (tvunget) startApp(); }
+  };
+}
+
+async function loggUt() {
+  await prov(() => post('/loggut'));
+  meg = null; visInngang('logginn', 'Du er logget ut.');
+}
+
+/* ============ Oppstart og meny ============ */
+async function startApp() {
+  let r;
+  try { r = await hent('/meg'); }
+  catch (e) { if (e.status === 401) return visInngang('logginn'); return visInngang('logginn', e.message); }
+  meg = r.bruker; minKlasse = r.klasse;
+  $('#inngang').classList.add('skjult'); $('#app').classList.remove('skjult');
+  $('#profilnavn').textContent = meg.navn;
+  $('#profilrolle').textContent = meg.rolle === 'elev' ? `Elev${minKlasse ? ' · ' + minKlasse.navn : ''}` : meg.rolle === 'admin' ? 'Lærer · administrator' : 'Lærer';
+  $('#avatar').textContent = initialer(meg.navn);
+  $('#dato').textContent = dagNavn(idag());
+  hent('/status').then(s => { $('#ver').textContent = s.versjon; }).catch(() => {});
+  if (meg.byttPassord) { $('#innhold').innerHTML = ''; $('#nav').innerHTML = ''; return visByttPassord(true); }
+  aktiv = location.hash.slice(1) || (erLaerer() ? 'oversikt' : 'loggbok');
+  if (!SIDER[aktiv] || !SIDER[aktiv].vis()) aktiv = erLaerer() ? 'oversikt' : 'loggbok';
+  await tegnMeny(); visSide();
+}
+
+const IKON = {
+  bok: '<path d="M4 4h11a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4z"/><path d="M8 4v16"/>',
+  oversikt: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  klasse: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 4 6"/>',
+  laerer: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  konto: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  ut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'
+};
+const SIDER = {
+  loggbok: { navn: 'Min loggbok', ikon: 'bok', vis: () => meg.rolle === 'elev', tegn: () => visMinLoggbok() },
+  oversikt: { navn: 'Lærerens oversikt', ikon: 'oversikt', vis: erLaerer, tegn: () => visOversikt() },
+  klasser: { navn: 'Klasser og elever', ikon: 'klasse', vis: erLaerer, tegn: () => visKlasser() },
+  laerere: { navn: 'Lærere', ikon: 'laerer', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
+  konto: { navn: 'Min konto', ikon: 'konto', vis: () => true, tegn: () => visKonto() }
+};
+async function tegnMeny() {
+  let venter = 0;
+  if (erLaerer()) venter = (await prov(() => hent('/elever?status=venter')) || []).length;
+  const knapp = (id, s) => `<button class="mi ${id === aktiv ? 'aktiv' : ''}" data-side="${id}"><svg viewBox="0 0 24 24">${IKON[s.ikon]}</svg><span class="lbl">${esc(s.navn)}</span>${id === 'klasser' && venter ? `<span class="tall" title="Venter på godkjenning">${venter}</span>` : ''}</button>`;
+  $('#nav').innerHTML = `<div class="seksjon">${meg.rolle === 'elev' ? 'Elevmappe' : 'Lærer'}</div>` +
+    Object.entries(SIDER).filter(([, s]) => s.vis()).map(([id, s]) => knapp(id, s)).join('') +
+    `<button class="mi" id="loggut"><svg viewBox="0 0 24 24">${IKON.ut}</svg><span class="lbl">Logg ut</span></button>`;
+  $$('#nav [data-side]').forEach(b => b.onclick = () => { aktiv = b.dataset.side; location.hash = aktiv; tegnMeny(); visSide();
+    if (matchMedia('(max-width:820px)').matches) $('#side').classList.add('smal'); });
+  $('#loggut').onclick = loggUt;
+}
+function visSide() { $('#innhold').innerHTML = '<div class="tom">Laster …</div>'; SIDER[aktiv].tegn(); window.scrollTo(0, 0); }
+$('#skjulmeny').onclick = () => $('#side').classList.toggle('smal');
+
+/* ============ Loggkort (felles for elev og lærer) ============ */
+function mediaHtml(l) {
+  if (!l.media?.length) return '';
+  return `<div class="lg-galleri">${l.media.map(m => `<div class="lg-mediaboks"><div class="lg-media">${m.type === 'video'
+    ? `<video src="${mediaUrl(m.fil)}" controls preload="metadata" playsinline></video>`
+    : `<a href="${mediaUrl(m.fil)}" target="_blank" rel="noopener"><img src="${mediaUrl(m.fil)}" alt="${esc(m.navn || 'Bilde')}" loading="lazy"></a>`}</div>
+    ${m.navn ? `<div class="smaa" style="margin-top:4px">${esc(m.navn)}</div>` : ''}</div>`).join('')}</div>`;
+}
+function loggKort(l, { laerer = false } = {}) {
+  const status = l.status === 'utkast' ? st('Utkast', 'pa') : l.levert ? (l.tilbakemelding ? st('Tilbakemelding', 'ny') : st('Levert', 'ok')) : st('Ikke levert', 'gul');
+  const vurd = l.vurdering ? `<div class="lg-vurdering status st-${LG_VURD_KL[l.vurdering - 1]}" title="${esc(LG_VURDERING[l.vurdering - 1])}"><b style="font-size:18px">${l.vurdering}</b><span class="smaa">/6</span></div>` : '';
+  const refl = [['Bra', l.bra, 'lg-g'], ['Vanskelig', l.vanskelig, 'lg-o'], ['Neste gang', l.neste, 'lg-b']].filter(x => x[1])
+    .map(([t, v, k]) => `<div class="lg-refl"><b class="${k}" style="flex:0 0 90px">${t}</b><div style="flex:1;min-width:0">${esc(v)}</div></div>`).join('');
+  return `<div class="lg-kort ${l.status === 'utkast' ? 'utkast' : ''}" data-logg="${l.id}">
+    <div class="lg-kortHode"><div><div class="lg-dato">${laerer ? `${esc(l.elevNavn)} · ` : ''}${dagNavn(l.dato)}</div>
+      <div class="smaa">${[l.okt, l.timer !== '' && l.timer != null ? `${tall(+l.timer)} timer` : '', l.levert ? `levert ${visDato(l.levert)}` : ''].filter(Boolean).map(esc).join(' · ')}</div></div>
+      <div class="lg-kortHoyre">${status}${vurd}${!laerer && !l.levert ? `<button class="btn sek liten" data-rediger="${l.id}">Rediger</button>` : ''}</div></div>
+    ${l.gjort ? `<div class="lg-gjort">${esc(l.gjort)}</div>` : ''}
+    ${mediaHtml(l)}
+    ${refl ? `<div style="margin-top:10px">${refl}</div>` : ''}
+    ${l.kompmal ? `<div class="smaa" style="margin-top:8px">Kompetansemål: ${esc(storForbokstav(l.kompmal))}</div>` : ''}
+    ${laerer ? `<div class="lg-tilbake rediger"><div class="smaa">Tilbakemelding til eleven${l.tilbakemelding?.dato ? ` · sist endret ${visDato(l.tilbakemelding.dato)}` : ''}</div>
+        <textarea data-tilbake="${l.id}" placeholder="Skriv en kort tilbakemelding …">${esc(l.tilbakemelding?.tekst || '')}</textarea>
+        <div class="w-knapper" style="margin-top:6px"><button class="btn liten" data-lagretilbake="${l.id}">Lagre tilbakemelding</button></div></div>`
+      : l.tilbakemelding ? `<div class="lg-tilbake"><div class="smaa">Tilbakemelding fra ${esc(l.tilbakemelding.avNavn || 'læreren')} · ${visDato(l.tilbakemelding.dato)}</div>${esc(l.tilbakemelding.tekst)}</div>` : ''}
+  </div>`;
+}
+
+/* ============ Elev: Min loggbok ============ */
+async function visMinLoggbok() {
+  const logger = await prov(() => hent('/logger'));
+  if (!logger) return;
+  const ferdige = logger.filter(l => l.status === 'ferdig');
+  const ikkeLevert = ferdige.filter(l => !l.levert);
+  const vurd = ferdige.filter(l => l.vurdering);
+  const snitt = vurd.length ? vurd.reduce((s, l) => s + l.vurdering, 0) / vurd.length : 0;
+  const timer = ferdige.reduce((s, l) => s + (+l.timer || 0), 0);
+  const nyeTilbake = logger.filter(l => l.tilbakemelding).length;
+  $('#innhold').innerHTML = sidehode('Min loggbok', 'Før logg etter hver økt. Det tar bare et par minutter. Trykk «Lever» når læreren skal se loggene.',
+    `<button class="btn" id="nylogg">+ Ny logg</button><button class="btn sek" id="lever" ${ikkeLevert.length ? '' : 'disabled'}>Lever til læreren${ikkeLevert.length ? ` (${ikkeLevert.length})` : ''}</button>`) +
+    `<div class="grid w-statkort" style="margin-bottom:20px">
+      <div class="kort s3"><div class="smaa">Logger</div><div class="stor">${ferdige.length}</div><div class="smaa">${logger.length - ferdige.length} utkast</div></div>
+      <div class="kort s3 lilla"><div class="smaa">Snitt egenvurdering</div><div class="stor">${snitt ? tall(snitt) : '–'}<span class="smaa"> / 6</span></div></div>
+      <div class="kort s3 oransje"><div class="smaa">Timer</div><div class="stor">${tall(timer)}</div></div>
+      <div class="kort s3"><div class="smaa">Med tilbakemelding</div><div class="stor">${nyeTilbake}</div><div class="smaa">av ${ferdige.filter(l => l.levert).length} leverte</div></div>
+    </div>` +
+    (logger.length ? logger.map(l => loggKort(l)).join('') : `<div class="tom">Du har ingen logger ennå. Trykk «+ Ny logg» for å skrive den første.</div>`);
+  $('#nylogg').onclick = async () => { if (await loggSkjema()) visMinLoggbok(); };
+  $('#lever').onclick = async () => {
+    if (!await bekreft(`${ikkeLevert.length === 1 ? '1 logg' : ikkeLevert.length + ' logger'} sendes til læreren. Etter at de er levert, kan de ikke endres.`, { ja: 'Lever', tittel: 'Lever til læreren?' })) return;
+    const r = await prov(() => post('/logger/lever'));
+    if (r) { toast(r.melding); visMinLoggbok(); }
+  };
+  $$('[data-rediger]').forEach(b => b.onclick = async () => { if (await loggSkjema(logger.find(l => l.id === b.dataset.rediger))) visMinLoggbok(); });
+}
+
+function loggSkjema(logg) {
+  const ny = !logg;
+  const v = logg ? JSON.parse(JSON.stringify(logg)) : { dato: idag(), okt: 'Verksted', timer: '', gjort: '', bra: '', vanskelig: '', neste: '', vurdering: null, kompmal: '', media: [] };
+  let laster = 0;
+  return new Promise(res => {
+    const m = modal(`<h2>${ny ? 'Ny logg' : 'Rediger logg'}</h2>
+      <form id="lgskjema" class="lg-skjema">
+        <div class="lg-r3">
+          <label class="felt"><span>Dato</span><input type="date" name="dato" value="${esc(v.dato)}"></label>
+          <div class="felt"><span>Økt</span><div class="lg-seg" id="lg-okt">${['Verksted', 'Teori'].map(o => `<button type="button" data-okt="${o}" class="${v.okt === o ? 'valgt' : ''}">${o}</button>`).join('')}</div></div>
+          <label class="felt"><span>Timer</span><input type="number" name="timer" min="0" max="12" step="0.5" inputmode="decimal" value="${esc(v.timer)}"></label>
+        </div>
+        <label class="felt"><span>Hva gjorde jeg i dag? *</span><textarea name="gjort" placeholder="Skriv kort hva du gjorde, og hvordan">${esc(v.gjort)}</textarea></label>
+        <div class="felt"><span>Bilder og video</span>
+          <div class="lg-knapper" style="justify-content:flex-start;margin-top:0"><button type="button" class="btn sek" id="lg-bilde">+ Bilde</button><button type="button" class="btn sek" id="lg-video">+ Video</button></div>
+          <input type="file" id="lg-bildefil" accept="image/jpeg,image/png,image/webp" multiple hidden><input type="file" id="lg-videofil" accept="video/mp4,video/webm,video/quicktime" hidden>
+          <div class="lg-mediarad" id="lg-media"></div><div id="lg-last"></div>
+          <div class="smaa">Ta bilder av arbeidet, ikke av personer. Video kan være maks ${LG_MAKS_VIDEO / 60} minutter.</div>
+        </div>
+        <div class="av-skille">Refleksjon</div>
+        <label class="felt"><span>Hva gikk bra?</span><textarea name="bra">${esc(v.bra)}</textarea></label>
+        <div class="lg-r2">
+          <label class="felt"><span>Hva var vanskelig?</span><textarea name="vanskelig">${esc(v.vanskelig)}</textarea></label>
+          <label class="felt"><span>Hva gjør jeg neste gang?</span><textarea name="neste">${esc(v.neste)}</textarea></label>
+        </div>
+        <div class="felt"><span>Hvordan synes du det gikk i dag? (1–6) *</span>
+          <div class="lg-seg lg-vurd" id="lg-vurd">${[1, 2, 3, 4, 5, 6].map(n => `<button type="button" data-v="${n}">${n}</button>`).join('')}</div>
+          <div class="smaa" id="lg-vurdtekst" style="margin-top:6px"></div></div>
+        <label class="felt"><span>Kompetansemål jeg jobbet med (valgfritt)</span><select name="kompmal"><option value="">– Ikke valgt –</option>
+          ${Object.entries(LG_KOMPMAL).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map(k => `<option value="${esc(k)}" ${k === v.kompmal ? 'selected' : ''}>${esc(storForbokstav(k))}</option>`).join('')}</optgroup>`).join('')}</select></label>
+        <div class="laasfeil" id="mfeil"></div>
+        <div class="knapper">${ny ? '' : '<button type="button" class="btn fare" data-slett style="margin-right:auto">Slett</button>'}
+          <button type="button" class="btn sek" data-avbryt>Avbryt</button>
+          <button type="button" class="btn sek" data-utkast>Lagre utkast</button>
+          <button class="btn" type="submit">Lagre logg</button></div>
+      </form>`, { bred: true });
+    const f = $('#lgskjema', m.el), feil = $('#mfeil', m.el);
+    const lukk = (verdi) => { m.lukk(); res(verdi); };
+
+    $$('#lg-okt button', m.el).forEach(b => b.onclick = () => { v.okt = b.dataset.okt; $$('#lg-okt button', m.el).forEach(x => x.classList.toggle('valgt', x === b)); });
+    const visVurd = () => {
+      $('#lg-vurdtekst', m.el).textContent = v.vurdering ? `${v.vurdering} – ${LG_VURDERING[v.vurdering - 1]}` : 'Velg et tall.';
+      $$('#lg-vurd button', m.el).forEach(x => { const valgt = +x.dataset.v === +v.vurdering; x.className = valgt ? `valgt st-${LG_VURD_KL[v.vurdering - 1]}` : ''; });
+    };
+    $$('#lg-vurd button', m.el).forEach(b => b.onclick = () => { v.vurdering = +b.dataset.v; visVurd(); });
+    visVurd();
+
+    const tegnMedia = () => {
+      $('#lg-media', m.el).innerHTML = v.media.map((x, i) => `<div class="lg-mediaboks"><div class="lg-media">${x.type === 'video'
+        ? `<video src="${mediaUrl(x.fil)}" preload="metadata" muted playsinline></video><span class="lg-spill">▶</span>`
+        : `<img src="${mediaUrl(x.fil)}" alt="">`}<button type="button" class="lg-fjern" data-i="${i}" title="Fjern">×</button></div>
+        <input type="text" class="lg-mtekst" data-t="${i}" placeholder="Kort tekst (valgfritt)" value="${esc(x.navn || '')}" maxlength="200"></div>`).join('');
+      $$('#lg-media [data-i]', m.el).forEach(b => b.onclick = () => { v.media.splice(+b.dataset.i, 1); tegnMedia(); });
+      $$('#lg-media [data-t]', m.el).forEach(t => t.oninput = () => { v.media[+t.dataset.t].navn = t.value; });
+    };
+    tegnMedia();
+
+    const videoLengde = (fil) => new Promise(ok => {
+      const vid = document.createElement('video'); vid.preload = 'metadata';
+      const url = URL.createObjectURL(fil);
+      vid.onloadedmetadata = () => { URL.revokeObjectURL(url); ok(vid.duration); };
+      vid.onerror = () => { URL.revokeObjectURL(url); ok(0); };
+      vid.src = url;
+    });
+    const lastOppFiler = async (filer) => {
+      for (const fil of filer) {
+        feil.textContent = '';
+        if (fil.type.startsWith('video/')) {
+          const sek = await videoLengde(fil);
+          if (sek > LG_MAKS_VIDEO + 1) { feil.textContent = `Videoen er ${Math.round(sek)} sekunder. Den kan være maks ${LG_MAKS_VIDEO / 60} minutter.`; continue; }
+        }
+        laster++;
+        const boks = document.createElement('div'); boks.className = 'w-last';
+        boks.innerHTML = `${esc(fil.name)}<progress max="1" value="0"></progress>`;
+        $('#lg-last', m.el).appendChild(boks);
+        try {
+          const r = await lastOpp(fil, p => { boks.querySelector('progress').value = p; });
+          v.media.push({ fil: r.fil, type: r.type, navn: '' }); tegnMedia();
+        } catch (e) { feil.textContent = `${fil.name}: ${e.message}`; }
+        boks.remove(); laster--;
+      }
+    };
+    $('#lg-bilde', m.el).onclick = () => $('#lg-bildefil', m.el).click();
+    $('#lg-video', m.el).onclick = () => $('#lg-videofil', m.el).click();
+    $('#lg-bildefil', m.el).onchange = e => { lastOppFiler([...e.target.files]); e.target.value = ''; };
+    $('#lg-videofil', m.el).onchange = e => { lastOppFiler([...e.target.files]); e.target.value = ''; };
+
+    const lagre = async (status) => {
+      if (laster) { feil.textContent = 'Vent til opplastingen er ferdig.'; return; }
+      const ut = { ...v, dato: f.dato.value || idag(), timer: f.timer.value === '' ? '' : Number(f.timer.value), gjort: f.gjort.value.trim(), bra: f.bra.value.trim(),
+        vanskelig: f.vanskelig.value.trim(), neste: f.neste.value.trim(), kompmal: f.kompmal.value, status };
+      if (status === 'ferdig') {
+        if (!ut.gjort) { feil.textContent = '«Hva gjorde jeg i dag?» må fylles ut.'; f.gjort.focus(); return; }
+        if (!ut.vurdering) { feil.textContent = 'Velg hvordan du synes det gikk (1–6).'; return; }
+      }
+      const r = await prov(() => ny ? post('/logger', ut) : put('/logger/' + logg.id, ut), feil);
+      if (r) { toast(status === 'utkast' ? 'Utkastet er lagret.' : 'Loggen er lagret. Husk å levere når læreren skal se den.'); lukk(true); }
+    };
+    f.onsubmit = e => { e.preventDefault(); lagre('ferdig'); };
+    $('[data-utkast]', m.el).onclick = () => lagre('utkast');
+    $('[data-avbryt]', m.el).onclick = () => lukk(false);
+    const sb = $('[data-slett]', m.el);
+    if (sb) sb.onclick = async () => {
+      if (!await bekreft('Loggen og bildene i den slettes. Dette kan ikke angres.', { ja: 'Slett', fare: true })) return;
+      if (await prov(() => slett('/logger/' + logg.id), feil)) { toast('Loggen er slettet.'); lukk(true); }
+    };
+  });
+}
+
+/* ============ Lærer: Lærerens oversikt ============ */
+async function hentKlasser() { return (await prov(() => hent('/klasser'))) || []; }
+function klasseVelger(klasser) {
+  if (!valgtKlasse || !klasser.some(k => k.id === valgtKlasse)) valgtKlasse = klasser[0]?.id || '';
+  return `<select id="velgklasse" style="width:auto">${klasser.map(k => `<option value="${k.id}" ${k.id === valgtKlasse ? 'selected' : ''}>${esc(k.navn)}</option>`).join('')}</select>`;
+}
+async function visOversikt(elevId) {
+  const klasser = await hentKlasser();
+  if (!klasser.length) {
+    $('#innhold').innerHTML = sidehode('Lærerens oversikt') + `<div class="tom">Ingen klasser ennå. Lag en klasse under «Klasser og elever».</div>`;
+    return;
+  }
+  const velger = klasseVelger(klasser);
+  if (elevId) return visElevLogger(elevId);
+  const rader = await prov(() => hent('/oversikt/' + valgtKlasse)) || [];
+  const status = (r) => !r.siste ? st('Ingen leverte', 'hoy') : -dagerTil(r.siste) <= 7 ? st(`Siste ${visDato(r.siste)}`, 'ok') : st(`Siste ${visDato(r.siste)}`, 'gul');
+  $('#innhold').innerHTML = sidehode('Lærerens oversikt', 'Hvem har levert logg, og hvem trenger en påminnelse? Klikk på en elev for å lese loggene og gi tilbakemelding.', velger) +
+    kort(`Elever i ${esc(klasser.find(k => k.id === valgtKlasse)?.navn || '')}`, rader.length ? `<div class="w-tabell"><table><thead><tr><th>Elev</th><th>Status</th><th>Leverte logger</th><th>Snitt 1–6</th><th>Uten tilbakemelding</th></tr></thead><tbody>
+      ${rader.map(r => `<tr class="klikk" data-elev="${r.id}" style="cursor:pointer"><td><b>${esc(r.navn)}</b>${r.status === 'stengt' ? ' ' + st('Stengt', 'hoy') : ''}</td><td>${status(r)}</td><td>${r.levert}</td>
+        <td>${r.snitt ? tall(r.snitt) : '–'}</td><td>${r.utenTilbakemelding ? st(r.utenTilbakemelding, 'pa') : '0'}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="tom">Ingen godkjente elever i klassen ennå.</div>');
+  $('#velgklasse').onchange = e => { valgtKlasse = e.target.value; visOversikt(); };
+  $$('[data-elev]').forEach(tr => tr.onclick = () => visOversikt(tr.dataset.elev));
+}
+const dagerTil = (s) => s ? Math.round((new Date(s) - new Date(idag())) / 86400000) : null;
+
+async function visElevLogger(elevId) {
+  const logger = await prov(() => hent('/logger?elev=' + encodeURIComponent(elevId))) || [];
+  const elever = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || [];
+  const navn = elever.find(e => e.id === elevId)?.navn || logger[0]?.elevNavn || 'Elev';
+  $('#innhold').innerHTML = sidehode(`Loggbok – ${navn}`, 'Her ser du loggene eleven har levert. Skriv en tilbakemelding og trykk «Lagre tilbakemelding».',
+    `<button class="btn sek" id="tilbake">‹ Tilbake til oversikten</button>`) +
+    (logger.length ? logger.map(l => loggKort(l, { laerer: true })).join('') : '<div class="tom">Eleven har ikke levert noen logger ennå.</div>');
+  $('#tilbake').onclick = () => visOversikt();
+  $$('[data-lagretilbake]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.lagretilbake;
+    const r = await prov(() => put(`/logger/${id}/tilbakemelding`, { tekst: $(`[data-tilbake="${id}"]`).value }));
+    if (r) toast(r.tilbakemelding ? 'Tilbakemeldingen er lagret. Eleven ser den nå.' : 'Tilbakemeldingen er fjernet.');
+  });
+}
+
+/* ============ Lærer: Klasser og elever ============ */
+async function visKlasser() {
+  const klasser = await hentKlasser();
+  const venter = await prov(() => hent('/elever?status=venter')) || [];
+  const klasseNavn = (id) => klasser.find(k => k.id === id)?.navn || '–';
+  let elever = [];
+  if (klasser.length) { klasseVelger(klasser); elever = (await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || []).filter(e => e.status !== 'venter'); }
+  const klasseValg = (valgt) => klasser.map(k => `<option value="${k.id}" ${k.id === valgt ? 'selected' : ''}>${esc(k.navn)}</option>`).join('');
+
+  $('#innhold').innerHTML = sidehode('Klasser og elever', 'Elevene registrerer seg selv med klassekoden. Du godkjenner dem her før de kan logge inn.',
+    `<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="grid">` +
+    kort(`Venter på godkjenning ${venter.length ? st(venter.length, 'hoy') : ''}`, venter.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Klasse</th><th>Registrert</th><th></th></tr></thead><tbody>
+      ${venter.map(e => `<tr><td><input type="text" value="${esc(e.navn)}" data-vnavn="${e.id}" maxlength="60" style="min-width:120px"></td><td>${esc(e.epost)}</td>
+        <td><select data-vklasse="${e.id}">${klasseValg(e.klasseId)}</select></td><td>${visDato(e.opprettet)}</td>
+        <td><div class="w-knapper"><button class="btn liten" data-godkjenn="${e.id}">Godkjenn</button><button class="btn fare liten" data-avvis="${e.id}">Avvis</button></div></td></tr>`).join('')}
+      </tbody></table></div><div class="smaa" style="margin-top:8px">Sjekk at du kjenner igjen navnet og e-posten. Du kan rette navnet og klassen før du godkjenner.</div>`
+      : '<div class="tom">Ingen venter på godkjenning.</div>', 's12') +
+    kort('Klasser', klasser.length ? `<div class="w-tabell"><table><thead><tr><th>Klasse</th><th>Skoleår</th><th>Klassekode</th><th>Elever</th><th></th></tr></thead><tbody>
+      ${klasser.map(k => `<tr><td><b>${esc(k.navn)}</b></td><td>${esc(k.skolear || '–')}</td>
+        <td>${k.kodeAktiv ? `<span class="w-kode">${esc(k.kode)}</span>` : st('Kode stengt', 'hoy')}</td><td>${k.aktive}${k.venter ? ` <span class="smaa">(+${k.venter} venter)</span>` : ''}</td>
+        <td><div class="w-knapper"><button class="btn sek liten" data-nykode="${k.id}">Ny kode</button>
+          <button class="btn sek liten" data-kodeav="${k.id}" data-aktiv="${k.kodeAktiv ? 1 : 0}">${k.kodeAktiv ? 'Steng kode' : 'Åpne kode'}</button>
+          <button class="btn sek liten" data-endreklasse="${k.id}">Endre</button></div></td></tr>`).join('')}
+      </tbody></table></div><div class="smaa" style="margin-top:8px">Steng koden når alle elevene har registrert seg, så ingen andre kan bruke den.</div>`
+      : '<div class="tom">Ingen klasser ennå. Trykk «+ Ny klasse».</div>', 's12') +
+    (klasser.length ? kort(`Elever ${klasseVelger(klasser)}`, elever.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Status</th><th>Klasse</th><th></th></tr></thead><tbody>
+      ${elever.map(e => `<tr><td><b>${esc(e.navn)}</b></td><td>${esc(e.epost)}</td><td>${e.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
+        <td><select data-flytt="${e.id}">${klasseValg(e.klasseId)}</select></td>
+        <td><div class="w-knapper"><button class="btn sek liten" data-nullstill="${e.id}">Nytt passord</button>
+          <button class="btn ${e.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${e.id}" data-status="${e.status}">${e.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div></td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i denne klassen ennå.</div>', 's12') : '') + `</div>`;
+
+  $('#nyklasse').onclick = () => klasseSkjema();
+  $('#velgklasse')?.addEventListener('change', e => { valgtKlasse = e.target.value; visKlasser(); });
+  const oppdater = async () => { await tegnMeny(); visKlasser(); };
+  $$('[data-godkjenn]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.godkjenn;
+    const r = await prov(() => post(`/elever/${id}/godkjenn`, { navn: $(`[data-vnavn="${id}"]`).value, klasseId: $(`[data-vklasse="${id}"]`).value }));
+    if (r) { toast(`${r.navn} er godkjent og kan logge inn.`); oppdater(); }
+  });
+  $$('[data-avvis]').forEach(b => b.onclick = async () => {
+    if (!await bekreft('Kontoen slettes. Eleven kan registrere seg på nytt med klassekoden.', { ja: 'Avvis', fare: true })) return;
+    if (await prov(() => post(`/elever/${b.dataset.avvis}/avvis`))) { toast('Kontoen er avvist.'); oppdater(); }
+  });
+  $$('[data-nykode]').forEach(b => b.onclick = async () => {
+    if (!await bekreft('Den gamle koden slutter å virke. Elever som allerede er registrert, påvirkes ikke.', { ja: 'Lag ny kode', tittel: 'Ny klassekode?' })) return;
+    const r = await prov(() => post(`/klasser/${b.dataset.nykode}/ny-kode`));
+    if (r) { info('Ny klassekode', `<p>Den nye koden for ${esc(r.navn)} er:</p><p class="w-kode">${esc(r.kode)}</p>`); visKlasser(); }
+  });
+  $$('[data-kodeav]').forEach(b => b.onclick = async () => {
+    if (await prov(() => patch(`/klasser/${b.dataset.kodeav}`, { kodeAktiv: b.dataset.aktiv !== '1' }))) visKlasser();
+  });
+  $$('[data-endreklasse]').forEach(b => b.onclick = () => klasseSkjema(klasser.find(k => k.id === b.dataset.endreklasse)));
+  $$('[data-flytt]').forEach(s => s.onchange = async () => {
+    if (await prov(() => patch(`/elever/${s.dataset.flytt}`, { klasseId: s.value }))) { toast('Eleven er flyttet.'); visKlasser(); }
+  });
+  $$('[data-steng]').forEach(b => b.onclick = async () => {
+    const steng = b.dataset.status === 'aktiv';
+    if (steng && !await bekreft('Eleven blir logget ut og kan ikke logge inn før du åpner kontoen igjen. Loggene blir liggende.', { ja: 'Steng', fare: true })) return;
+    if (await prov(() => patch(`/elever/${b.dataset.steng}`, { status: steng ? 'stengt' : 'aktiv' }))) visKlasser();
+  });
+  $$('[data-nullstill]').forEach(b => b.onclick = async () => {
+    if (!await bekreft('Eleven får et midlertidig passord og må velge et nytt ved neste innlogging.', { ja: 'Lag nytt passord', tittel: 'Nytt passord?' })) return;
+    const r = await prov(() => post(`/elever/${b.dataset.nullstill}/nullstill-passord`));
+    if (r) info('Midlertidig passord', `<p>Gi eleven dette passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Eleven må velge et nytt passord ved neste innlogging.</p>`);
+  });
+}
+
+function klasseSkjema(k) {
+  const aar = new Date().getMonth() >= 6 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+  const m = modal(`<h2>${k ? 'Endre klasse' : 'Ny klasse'}</h2><form id="ks">
+    <label class="felt"><span>Navn på klassen *</span><input type="text" name="navn" value="${esc(k?.navn || '')}" maxlength="60" placeholder="f.eks. BA1A" required></label>
+    <label class="felt"><span>Skoleår</span><input type="text" name="skolear" value="${esc(k?.skolear ?? `${aar}-${String(aar + 1).slice(2)}`)}" maxlength="20"></label>
+    <div class="laasfeil" id="ksfeil"></div><div class="knapper"><button type="button" class="btn sek" data-avbryt>Avbryt</button><button class="btn">${k ? 'Lagre' : 'Lag klasse'}</button></div></form>`);
+  $('[data-avbryt]', m.el).onclick = m.lukk;
+  $('#ks', m.el).onsubmit = async e => {
+    e.preventDefault(); const f = e.target;
+    const r = await prov(() => k ? patch('/klasser/' + k.id, { navn: f.navn.value, skolear: f.skolear.value }) : post('/klasser', { navn: f.navn.value, skolear: f.skolear.value }), $('#ksfeil', m.el));
+    if (!r) return;
+    m.lukk(); valgtKlasse = r.id; visKlasser();
+    if (!k) info('Klassen er laget', `<p>Gi elevene i ${esc(r.navn)} denne klassekoden. De bruker den når de registrerer seg:</p><p class="w-kode">${esc(r.kode)}</p>`);
+  };
+}
+
+/* ============ Admin: Lærere ============ */
+async function visLaerere() {
+  const liste = await prov(() => hent('/laerere')) || [];
+  $('#innhold').innerHTML = sidehode('Lærere', 'Bare administratoren kan lage lærerkontoer. Læreren får et midlertidig passord og må velge sitt eget første gang.',
+    `<button class="btn" id="nylaerer">+ Ny lærer</button>`) +
+    `<div class="grid">${kort('Lærerkontoer', `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Rolle</th><th>Status</th><th></th></tr></thead><tbody>
+      ${liste.map(l => `<tr><td><b>${esc(l.navn)}</b></td><td>${esc(l.epost)}</td><td>${l.rolle === 'admin' ? 'Administrator' : 'Lærer'}</td>
+        <td>${l.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
+        <td>${l.rolle === 'laerer' ? `<div class="w-knapper"><button class="btn ${l.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${l.id}" data-status="${l.status}">${l.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>`)}</div>`;
+  $('#nylaerer').onclick = () => {
+    const m = modal(`<h2>Ny lærer</h2><form id="nl"><label class="felt"><span>Navn *</span><input type="text" name="navn" maxlength="60" required></label>
+      <label class="felt"><span>E-post *</span><input type="email" name="epost" required></label>
+      <div class="laasfeil" id="nlfeil"></div><div class="knapper"><button type="button" class="btn sek" data-avbryt>Avbryt</button><button class="btn">Lag lærer</button></div></form>`);
+    $('[data-avbryt]', m.el).onclick = m.lukk;
+    $('#nl', m.el).onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      const r = await prov(() => post('/laerere', { navn: f.navn.value, epost: f.epost.value }), $('#nlfeil', m.el));
+      if (r) { m.lukk(); visLaerere(); info('Læreren er laget', `<p>Gi ${esc(r.bruker.navn)} dette midlertidige passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Passordet må byttes ved første innlogging.</p>`); }
+    };
+  };
+  $$('[data-steng]').forEach(b => b.onclick = async () => {
+    if (await prov(() => patch(`/laerere/${b.dataset.steng}`, { status: b.dataset.status === 'aktiv' ? 'stengt' : 'aktiv' }))) visLaerere();
+  });
+}
+
+/* ============ Min konto ============ */
+function visKonto() {
+  $('#innhold').innerHTML = sidehode('Min konto') + `<div class="grid">` +
+    kort('Konto', `<table><tbody><tr><td>Navn</td><td><b>${esc(meg.navn)}</b></td></tr><tr><td>E-post</td><td><b>${esc(meg.epost)}</b></td></tr>
+      <tr><td>Rolle</td><td><b>${meg.rolle === 'elev' ? 'Elev' : meg.rolle === 'admin' ? 'Lærer · administrator' : 'Lærer'}</b></td></tr>
+      ${minKlasse ? `<tr><td>Klasse</td><td><b>${esc(minKlasse.navn)}</b></td></tr>` : ''}</tbody></table>
+      <div class="w-knapper" style="margin-top:14px;justify-content:flex-start"><button class="btn sek" id="byttpw">Bytt passord</button><button class="btn sek" id="ut2">Logg ut</button></div>`, 's6') +
+    kort('Om VEKTRA på nett', `<p class="smaa" style="line-height:1.6">Alt du lagrer her, lagres på VEKTRA-serveren. Du trenger ikke installere noe, og du kan bruke PC, Mac, Chromebook, nettbrett eller mobil.${meg.rolle === 'elev' ? ' Glemt passordet? Spør læreren om et nytt.' : ''}</p>`, 's6') + `</div>`;
+  $('#byttpw').onclick = () => visByttPassord(false);
+  $('#ut2').onclick = loggUt;
+}
+
+/* ============ Start ============ */
+window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (meg && SIDER[h] && SIDER[h].vis() && h !== aktiv) { aktiv = h; tegnMeny(); visSide(); } });
+startApp();

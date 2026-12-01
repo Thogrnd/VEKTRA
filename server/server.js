@@ -19,9 +19,9 @@ const MEDIA = {                                   // tillatte filtyper og størs
   'image/jpeg': { type: 'bilde', ext: 'jpg', maks: 15e6 },
   'image/png': { type: 'bilde', ext: 'png', maks: 15e6 },
   'image/webp': { type: 'bilde', ext: 'webp', maks: 15e6 },
-  'video/mp4': { type: 'video', ext: 'mp4', maks: 250e6 },
-  'video/webm': { type: 'video', ext: 'webm', maks: 250e6 },
-  'video/quicktime': { type: 'video', ext: 'mov', maks: 250e6 }
+  'video/mp4': { type: 'video', ext: 'mp4', maks: 600e6 },
+  'video/webm': { type: 'video', ext: 'webm', maks: 600e6 },
+  'video/quicktime': { type: 'video', ext: 'mov', maks: 600e6 }
 };
 
 class Feil extends Error { constructor(kode, melding) { super(melding); this.kode = kode; } }
@@ -410,7 +410,7 @@ function lagServer({ dataMappe }) {
     const regel = MEDIA[mime];
     if (!regel) return nei(new Feil(415, 'Filtypen er ikke støttet. Bruk JPG, PNG, WEBP, MP4, WEBM eller MOV.'));
     const lengde = Number(req.headers['content-length'] || 0);
-    if (lengde > regel.maks) return nei(new Feil(413, regel.type === 'video' ? 'Videoen er for stor (maks 250 MB, omtrent 2 minutter).' : 'Bildet er for stort (maks 15 MB).'));
+    if (lengde > regel.maks) return nei(new Feil(413, regel.type === 'video' ? 'Videoen er for stor (maks 600 MB).' : 'Bildet er for stort (maks 15 MB).'));
     const fil = `${crypto.randomBytes(12).toString('base64url')}.${regel.ext}`;
     const sti = path.join(mediaMappe, fil);
     const ut = fs.createWriteStream(sti, { flags: 'wx' });
@@ -456,6 +456,27 @@ function lagServer({ dataMappe }) {
     fs.createReadStream(sti).pipe(res);
   }
 
+  /* ---------- nettleserversjonen: faste filer ---------- */
+  // web/ ligger i server-mappa; style.css og icon.png deles med PC-programmet (src/)
+  const SRC = path.join(__dirname, '..', 'src');
+  const STATISK = {
+    '/': [path.join(__dirname, 'web', 'index.html'), 'text/html; charset=utf-8'],
+    '/web.js': [path.join(__dirname, 'web', 'web.js'), 'text/javascript; charset=utf-8'],
+    '/web.css': [path.join(__dirname, 'web', 'web.css'), 'text/css; charset=utf-8'],
+    '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
+    '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
+  };
+  const CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+  function sendStatisk(req, res, sti) {
+    const f = STATISK[sti];
+    if (!f || (req.method !== 'GET' && req.method !== 'HEAD')) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Fant ikke siden.'); }
+    fs.readFile(f[0], (e, innhold) => {
+      if (e) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Fant ikke siden.'); }
+      res.writeHead(200, { 'Content-Type': f[1], 'Content-Security-Policy': CSP, 'Cache-Control': 'no-cache' });
+      res.end(req.method === 'HEAD' ? undefined : innhold);
+    });
+  }
+
   /* ---------- forespørsler ---------- */
   async function haandter(req, res) {
     res.setHeader('X-Frame-Options', 'DENY');
@@ -463,11 +484,7 @@ function lagServer({ dataMappe }) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const url = new URL(req.url, 'http://vektra');
     try {
-      if (!url.pathname.startsWith('/api/')) {
-        // nettleserversjonen kommer her i neste runde
-        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-        return res.end(`VEKTRA-server ${VERSJON} kjører.`);
-      }
+      if (!url.pathname.startsWith('/api/')) return sendStatisk(req, res, url.pathname);
       const r = ruter.find(x => x.metode === req.method && x.re.test(url.pathname));
       if (!r) feil(404, 'Ukjent adresse.');
       // beskyttelse mot forespørsler fra andre nettsider: alt som endrer noe må ha X-VEKTRA-hodet

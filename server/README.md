@@ -11,8 +11,11 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
 - Loggbok: eleven skriver logger med bilder og video. **Lever** gjør ferdige logger synlige for læreren, og tilbakemeldingen vises for eleven. En levert logg er låst.
 - Tilgangen sjekkes på serveren. Eleven ser bare sine egne logger og filer, og læreren ser bare det som er levert.
 - Sikkerhetskopi av databasen hver natt (de siste 14 beholdes), og grense på antall innloggingsforsøk.
+- **Nettleserversjon** (`web/`) i samme stil som VEKTRA, og den virker på PC, Mac, Chromebook, nettbrett og mobil:
+  - Elev: registrering, Min loggbok (bilder, video, egenvurdering 1–6, kompetansemål), Lever og Min konto
+  - Lærer: Lærerens oversikt med tilbakemelding, Klasser og elever (godkjenning og klassekoder) og Lærere (admin)
 
-**Ikke laget ennå:** nettleserversjonen (skjermbildene), Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS).
+**Ikke laget ennå:** Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS). Modulene flyttes over én og én.
 
 ## Kjøre lokalt
 ```
@@ -46,4 +49,4 @@ Alle forespørsler som endrer noe må ha hodet `X-VEKTRA: 1`.
 | `GET/POST /api/laerere`, `PATCH /api/laerere/:id` | Lærere (admin) |
 | `GET/POST /api/logger`, `PUT/DELETE /api/logger/:id`, `POST /api/logger/lever` | Loggbok |
 | `PUT /api/logger/:id/tilbakemelding`, `GET /api/oversikt/:klasse` | Tilbakemelding og Lærerens oversikt |
-| `POST /api/media`, `GET /api/media/:fil` | Bilder (maks 15 MB) og video (maks 250 MB) |
+| `POST /api/media`, `GET /api/media/:fil` | Bilder (maks 15 MB) og video (maks 600 MB, 2 minutter) |

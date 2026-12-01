@@ -195,3 +195,13 @@ test('for mange feil passord gir sperre', async () => {
   for (let i = 0; i < 10; i++) await k.post('/api/logginn', { epost: 'e1@test.no', passord: 'feil' + i });
   assert.equal((await k.post('/api/logginn', { epost: 'e1@test.no', passord: 'passord-1' })).status, 429);
 });
+
+test('nettleserversjonen serveres med streng sikkerhetsregel', async () => {
+  for (const s of ['/', '/web.js', '/web.css', '/style.css', '/icon.png']) {
+    const r = await fetch(base + s);
+    assert.equal(r.status, 200, s);
+    assert.match(r.headers.get('content-security-policy'), /default-src 'self'/);
+  }
+  assert.equal((await fetch(base + '/../main.js')).status, 404);
+  assert.equal((await fetch(base + '/core.js')).status, 404);
+});

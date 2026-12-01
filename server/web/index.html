@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10122a">
+<title>VEKTRA</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="web.css">
+</head>
+<body>
+<!-- Innlogging og registrering -->
+<div class="w-inngang skjult" id="inngang"></div>
+
+<!-- Selve programmet -->
+<div class="app skjult" id="app">
+  <aside class="side" id="side">
+    <div class="brand">
+      <span class="logo">V</span>
+      <div><b>VEKTRA</b><span class="ver" id="ver"></span><small>Retning · Fremdrift · Kontroll</small></div>
+    </div>
+    <div class="profil">
+      <div class="avatar" id="avatar">?</div>
+      <div class="v">Velkommen,</div>
+      <div class="n" id="profilnavn"></div>
+      <div class="r" id="profilrolle"></div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="lagrestatus" id="lagrestatus">Lagres på VEKTRA-serveren</div>
+  </aside>
+  <section class="main">
+    <div class="top">
+      <button class="ikonknapp" id="skjulmeny" title="Vis eller skjul meny"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <span class="spacer"></span>
+      <span class="chip skjul" id="dato"></span>
+    </div>
+    <div class="innhold" id="innhold"></div>
+  </section>
+</div>
+<script src="web.js"></script>
+</body>
+</html>
