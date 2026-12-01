@@ -404,9 +404,12 @@ function loggSkjema(logg) {
 
 /* ============ Lærer: Lærerens oversikt ============ */
 async function hentKlasser() { return (await prov(() => hent('/klasser'))) || []; }
+/* Klassen læreren har valgt huskes mellom sidene (og til neste gang i samme nettleser) */
+function velgKlasse(id) { valgtKlasse = id; try { localStorage.setItem('vektra.klasse', id); } catch {} }
 function klasseVelger(klasser) {
-  if (!valgtKlasse || !klasser.some(k => k.id === valgtKlasse)) valgtKlasse = klasser[0]?.id || '';
-  return `<select id="velgklasse" style="width:auto">${klasser.map(k => `<option value="${k.id}" ${k.id === valgtKlasse ? 'selected' : ''}>${esc(k.navn)}</option>`).join('')}</select>`;
+  if (!valgtKlasse) { try { valgtKlasse = localStorage.getItem('vektra.klasse') || ''; } catch {} }
+  if (!klasser.some(k => k.id === valgtKlasse)) velgKlasse(klasser[0]?.id || '');
+  return `<select id="velgklasse" class="klassevelger" title="Velg klasse">${klasser.map(k => `<option value="${k.id}" ${k.id === valgtKlasse ? 'selected' : ''}>${esc(k.navn)}${k.venter ? ` · ${k.venter} venter` : ''}</option>`).join('')}</select>`;
 }
 async function visOversikt(elevId) {
   const klasser = await hentKlasser();
@@ -423,7 +426,7 @@ async function visOversikt(elevId) {
       ${rader.map(r => `<tr class="klikk" data-elev="${r.id}" style="cursor:pointer"><td><b>${esc(r.navn)}</b>${r.status === 'stengt' ? ' ' + st('Stengt', 'hoy') : ''}</td><td>${status(r)}</td><td>${r.levert}</td>
         <td>${r.snitt ? tall(r.snitt) : '–'}</td><td>${r.utenTilbakemelding ? st(r.utenTilbakemelding, 'pa') : '0'}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="tom">Ingen godkjente elever i klassen ennå.</div>');
-  $('#velgklasse').onchange = e => { valgtKlasse = e.target.value; visOversikt(); };
+  $('#velgklasse').onchange = e => { velgKlasse(e.target.value); visOversikt(); };
   $$('[data-elev]').forEach(tr => tr.onclick = () => visOversikt(tr.dataset.elev));
 }
 const dagerTil = (s) => s ? Math.round((new Date(s) - new Date(idag())) / 86400000) : null;
@@ -446,41 +449,46 @@ async function visElevLogger(elevId) {
 /* ============ Lærer: Klasser og elever ============ */
 async function visKlasser() {
   const klasser = await hentKlasser();
-  const venter = await prov(() => hent('/elever?status=venter')) || [];
-  const klasseNavn = (id) => klasser.find(k => k.id === id)?.navn || '–';
-  let elever = [];
-  if (klasser.length) { klasseVelger(klasser); elever = (await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || []).filter(e => e.status !== 'venter'); }
   const klasseValg = (valgt) => klasser.map(k => `<option value="${k.id}" ${k.id === valgt ? 'selected' : ''}>${esc(k.navn)}</option>`).join('');
+  if (!klasser.length) {
+    $('#innhold').innerHTML = sidehode('Klasser og elever', 'Elevene registrerer seg selv med klassekoden. Du godkjenner dem her før de kan logge inn.',
+      `<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="tom">Ingen klasser ennå. Trykk «+ Ny klasse» for å lage den første.</div>`;
+    $('#nyklasse').onclick = () => klasseSkjema();
+    return;
+  }
+  const velger = klasseVelger(klasser);
+  const k = klasser.find(x => x.id === valgtKlasse);
+  const alle = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || [];
+  const venter = alle.filter(e => e.status === 'venter');
+  const elever = alle.filter(e => e.status !== 'venter');
 
   $('#innhold').innerHTML = sidehode('Klasser og elever', 'Elevene registrerer seg selv med klassekoden. Du godkjenner dem her før de kan logge inn.',
-    `<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="grid">` +
-    kort(`Venter på godkjenning ${venter.length ? st(venter.length, 'hoy') : ''}`, venter.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Klasse</th><th>Registrert</th><th></th></tr></thead><tbody>
-      ${venter.map(e => `<tr><td><input type="text" value="${esc(e.navn)}" data-vnavn="${e.id}" maxlength="60" style="min-width:120px"></td><td>${esc(e.epost)}</td>
-        <td><select data-vklasse="${e.id}">${klasseValg(e.klasseId)}</select></td><td>${visDato(e.opprettet)}</td>
+    `${velger}<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="grid">` +
+    kort(`Venter på godkjenning i ${esc(k.navn)} ${venter.length ? st(venter.length, 'hoy') : ''}`, venter.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Registrert</th><th></th></tr></thead><tbody>
+      ${venter.map(e => `<tr><td><input type="text" value="${esc(e.navn)}" data-vnavn="${e.id}" maxlength="60" style="min-width:120px"></td><td>${esc(e.epost)}</td><td>${visDato(e.opprettet)}</td>
         <td><div class="w-knapper"><button class="btn liten" data-godkjenn="${e.id}">Godkjenn</button><button class="btn fare liten" data-avvis="${e.id}">Avvis</button></div></td></tr>`).join('')}
-      </tbody></table></div><div class="smaa" style="margin-top:8px">Sjekk at du kjenner igjen navnet og e-posten. Du kan rette navnet og klassen før du godkjenner.</div>`
-      : '<div class="tom">Ingen venter på godkjenning.</div>', 's12') +
-    kort('Klasser', klasser.length ? `<div class="w-tabell"><table><thead><tr><th>Klasse</th><th>Skoleår</th><th>Klassekode</th><th>Elever</th><th></th></tr></thead><tbody>
-      ${klasser.map(k => `<tr><td><b>${esc(k.navn)}</b></td><td>${esc(k.skolear || '–')}</td>
+      </tbody></table></div><div class="smaa" style="margin-top:8px">Sjekk at du kjenner igjen navnet og e-posten. Du kan rette navnet før du godkjenner, og flytte eleven til en annen klasse etterpå.</div>`
+      : '<div class="tom">Ingen venter på godkjenning i denne klassen.</div>', 's12') +
+    kort(esc(k.navn), `<div class="w-tabell"><table><thead><tr><th>Skoleår</th><th>Klassekode</th><th>Elever</th><th></th></tr></thead><tbody>
+      <tr><td>${esc(k.skolear || '–')}</td>
         <td>${k.kodeAktiv ? `<span class="w-kode">${esc(k.kode)}</span>` : st('Kode stengt', 'hoy')}</td><td>${k.aktive}${k.venter ? ` <span class="smaa">(+${k.venter} venter)</span>` : ''}</td>
         <td><div class="w-knapper">${k.kodeAktiv ? `<button class="btn sek liten" data-kodemelding="${k.id}">Melding til elevene</button>` : ''}<button class="btn sek liten" data-nykode="${k.id}">Ny kode</button>
           <button class="btn sek liten" data-kodeav="${k.id}" data-aktiv="${k.kodeAktiv ? 1 : 0}">${k.kodeAktiv ? 'Steng kode' : 'Åpne kode'}</button>
-          <button class="btn sek liten" data-endreklasse="${k.id}">Endre</button></div></td></tr>`).join('')}
-      </tbody></table></div><div class="smaa" style="margin-top:8px">Steng koden når alle elevene har registrert seg, så ingen andre kan bruke den.</div>`
-      : '<div class="tom">Ingen klasser ennå. Trykk «+ Ny klasse».</div>', 's12') +
-    (klasser.length ? kort(`Elever ${klasseVelger(klasser)}`, elever.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Status</th><th>Klasse</th><th></th></tr></thead><tbody>
+          <button class="btn sek liten" data-endreklasse="${k.id}">Endre</button></div></td></tr>
+      </tbody></table></div><div class="smaa" style="margin-top:8px">Steng koden når alle elevene har registrert seg, så ingen andre kan bruke den.</div>`, 's12') +
+    kort(`Elever i ${esc(k.navn)}`, elever.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Status</th><th>Flytt til klasse</th><th></th></tr></thead><tbody>
       ${elever.map(e => `<tr><td><b>${esc(e.navn)}</b></td><td>${esc(e.epost)}</td><td>${e.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
-        <td><select data-flytt="${e.id}">${klasseValg(e.klasseId)}</select></td>
+        <td><select class="klassevelger" data-flytt="${e.id}">${klasseValg(e.klasseId)}</select></td>
         <td><div class="w-knapper"><button class="btn sek liten" data-nullstill="${e.id}">Nytt passord</button>
           <button class="btn ${e.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${e.id}" data-status="${e.status}">${e.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div></td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i denne klassen ennå.</div>', 's12') : '') + `</div>`;
+      </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i denne klassen ennå.</div>', 's12') + `</div>`;
 
   $('#nyklasse').onclick = () => klasseSkjema();
-  $('#velgklasse')?.addEventListener('change', e => { valgtKlasse = e.target.value; visKlasser(); });
+  $('#velgklasse').addEventListener('change', e => { velgKlasse(e.target.value); visKlasser(); });
   const oppdater = async () => { await tegnMeny(); visKlasser(); };
   $$('[data-godkjenn]').forEach(b => b.onclick = async () => {
     const id = b.dataset.godkjenn;
-    const r = await prov(() => post(`/elever/${id}/godkjenn`, { navn: $(`[data-vnavn="${id}"]`).value, klasseId: $(`[data-vklasse="${id}"]`).value }));
+    const r = await prov(() => post(`/elever/${id}/godkjenn`, { navn: $(`[data-vnavn="${id}"]`).value }));
     if (r) { toast(`${r.navn} er godkjent og kan logge inn.`); oppdater(); }
   });
   $$('[data-avvis]').forEach(b => b.onclick = async () => {
@@ -528,7 +536,7 @@ function klasseSkjema(k) {
     e.preventDefault(); const f = e.target;
     const r = await prov(() => k ? patch('/klasser/' + k.id, { navn: f.navn.value, skolear: f.skolear.value }) : post('/klasser', { navn: f.navn.value, skolear: f.skolear.value }), $('#ksfeil', m.el));
     if (!r) return;
-    m.lukk(); valgtKlasse = r.id; visKlasser();
+    m.lukk(); velgKlasse(r.id); visKlasser();
     if (!k) info('Klassen er laget', `<p>Gi elevene i ${esc(r.navn)} denne klassekoden. De bruker den når de registrerer seg:</p><p class="w-kode">${esc(r.kode)}</p>`, `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med klassekoden»\n3. Skriv fornavnet ditt, e-posten din og klassekoden: ${r.kode}\n4. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`);
   };
 }
