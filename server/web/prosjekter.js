@@ -8,7 +8,7 @@ const P_STATUS_KL = { 'Planlagt': 'ny', 'Pågår': 'pa', 'På vent': 'gul', 'Fer
 const KOLONNER = [['gjore', 'Å gjøre', 'var(--blue2)'], ['pagar', 'Pågår', 'var(--orange)'], ['ferdig', 'Ferdig', 'var(--green)']];
 const KOL_FARGE = { gjore: '#5b8cff', pagar: '#ff8a3d', ferdig: '#3ee08f' };
 const P_FARGER = ['#5b8cff', '#a35cff', '#ff3d7f', '#3ee08f', '#ff8a3d', '#33d6ff', '#ffd23d'];
-let PL = { prosjekter: [], oppgaver: [], personer: {}, grupper: {}, kanLage: false, mineGrupper: [] };
+let PL = { prosjekter: [], oppgaver: [], personer: {}, grupper: {}, kanLage: false, mineGrupper: [], risikoMerker: {}, vurderinger: [] };
 let lpFilter = '';
 let lpVisning = 'tavle';
 try { lpVisning = localStorage.getItem('vektra.lpvisning') || 'tavle'; lpFilter = localStorage.getItem('vektra.lpfilter') || ''; } catch {}
@@ -55,6 +55,22 @@ function personNavn(id) {
   return '';
 }
 const plGruppeNavn = (id) => PL.grupper[id] || "–";
+/* 🛡 risiko før → etter for en oppgave som er koblet til en risikovurdering (som i 1.22) */
+function risikoMerke(o) {
+  const m = PL.risikoMerker?.[o.id];
+  if (!m) return '';
+  if (!m.rader) return `<button class="risikolenke" data-risiko="${o.id}" title="Åpne risikovurderingen">🛡 Ikke vurdert</button>`;
+  return `<button class="risikolenke" data-risiko="${o.id}" title="Risiko før → etter tiltak. Klikk for å åpne">🛡 ${rBoks(m.for)} → ${rBoks(m.etter)}</button>`;
+}
+function koblRisikoMerker(rot) {
+  rot.addEventListener('click', e => {
+    const b = e.target.closest('[data-risiko]'); if (!b) return;
+    e.stopPropagation(); e.preventDefault();
+    const m = PL.risikoMerker?.[b.dataset.risiko]; if (!m) return;
+    if (!m.kanApne) { toast('Bare de som er med på risikovurderingen, kan åpne den.', true); return; }
+    apneVurdering(m.risikoId);
+  }, true);
+}
 
 /* ---------- skjema-dialog (som i 1.22) ---------- */
 // felt: [{navn, etikett, type:'text'|'date'|'select'|'textarea', verdi, valg:[[verdi,tekst]], kreves, halv, kvart}]
@@ -126,6 +142,9 @@ async function redigerProsjekt(p) {
   if (ok) { toast(ny ? 'Prosjektet er laget.' : 'Prosjektet er lagret.'); await plHent(); visSide(); }
 }
 
+// vurderinger i samme gruppe som prosjektet (de man kan se)
+const risikoValg = (p) => [['', 'Ingen'], ['__ny', '+ Lag ny risikovurdering'], ...(PL.vurderinger || []).filter(v => p && v.gruppeId === p.gruppeId)
+  .sort((a, b) => (b.prosjektId === p.id) - (a.prosjektId === p.id)).map(v => [v.id, (v.tittel || 'Uten tittel') + (v.prosjektId === p.id ? ' (dette prosjektet)' : '')])];
 async function redigerOppgave(o, kolonne = 'gjore', forslag = {}) {
   const ny = !o;
   if (!PL.prosjekter.length) { toast(PL.kanLage ? 'Opprett et prosjekt først.' : 'Gruppa di har ingen prosjekter ennå.', true); return; }
@@ -143,13 +162,19 @@ async function redigerOppgave(o, kolonne = 'gjore', forslag = {}) {
       { navn: 'frist', etikett: 'Sluttdato', type: 'date', verdi: o?.frist ?? forslag.frist ?? '', halv: true },
       { navn: 'kolonne', etikett: 'Status', type: 'select', valg: KOLONNER.map(k => [k[0], k[1]]), verdi: o?.kolonne ?? kolonne, kvart: true },
       { navn: 'fremdrift', etikett: 'Fremdrift', type: 'select', valg: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(n => [n, n + ' %']), verdi: o ? oppgFremdrift(o) : (kolonne === 'ferdig' ? 100 : 0), kvart: true },
+      { navn: 'risikoId', etikett: 'Risikovurdering', type: 'select', verdi: o?.risikoId || '', valg: [...risikoValg(p), ...(o?.risikoId && !(PL.vurderinger || []).some(v => v.id === o.risikoId) ? [[o.risikoId, 'En vurdering du ikke er med på']] : [])] },
       { navn: 'beskrivelse', etikett: 'Beskrivelse', type: 'textarea', verdi: o?.beskrivelse }
     ],
-    etter: (f) => koblAnsvarlig(f, f.prosjektId, gruppeFor)
+    etter: (f) => {
+      koblAnsvarlig(f, f.prosjektId, gruppeFor);
+      f.prosjektId.addEventListener('change', () => { const np = PL.prosjekter.find(x => x.id === f.prosjektId.value); f.risikoId.innerHTML = risikoValg(np).map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join(''); });
+    }
   });
   if (!r) return;
   if (r.start && r.frist && r.frist < r.start) { toast('Sluttdato kan ikke være før start. Sluttdatoen ble satt lik start.', true); r.frist = r.start; }
   r.fremdrift = +r.fremdrift;
+  const nyRisiko = r.risikoId === '__ny'; if (nyRisiko) r.risikoId = '';
+  if (!ny && !nyRisiko && r.risikoId === (o.risikoId || '')) delete r.risikoId;   // bare send koblingen hvis den er endret
   // den som ble endret, bestemmer: endret fremdrift -> status følger, endret status -> fremdrift følger
   const forFrem = o ? oppgFremdrift(o) : null, forKol = o ? o.kolonne : null;
   const x = { ...r };
@@ -157,6 +182,11 @@ async function redigerOppgave(o, kolonne = 'gjore', forslag = {}) {
   else if (ny || r.kolonne !== forKol) synkFremdrift(x, 'kolonne');
   const ok = await prov(() => ny ? post('/oppgaver', x) : put('/oppgaver/' + o.id, x));
   if (!ok) return;
+  if (nyRisiko) {
+    const pr2 = PL.prosjekter.find(y => y.id === x.prosjektId);
+    const v = await prov(() => post('/risiko', { gruppeId: pr2?.gruppeId, prosjektId: x.prosjektId, tittel: x.tittel, dato: idag() }));
+    if (v && await prov(() => put('/oppgaver/' + ok.id, { risikoId: v.id }))) { toast('Risikovurderingen er laget. Fyll inn farene for oppgaven.'); apneVurdering(v.id); return; }
+  }
   const pr = PL.prosjekter.find(y => y.id === x.prosjektId);
   if (pr && x.frist && pr.frist && x.frist > pr.frist) toast(`Obs: oppgaven slutter etter prosjektets frist (${visDato(pr.frist)}).`, true);
   await plHent(); visSide();
@@ -188,12 +218,13 @@ async function visOppgavetavle() {
   if (lpFilter && !PL.prosjekter.some(p => p.id === lpFilter)) lpFilter = '';
   const oppg = PL.oppgaver.filter(o => !lpFilter || o.prosjektId === lpFilter);
   const vis = [['tavle', 'Tavle'], ['gantt', 'Gantt'], ['liste', 'Liste']];
-  $('#innhold').innerHTML = sidehode('Oppgavetavle', lpVisning === 'gantt' ? 'Dra en stolpe for å flytte oppgaven, eller dra i kantene for å endre start og slutt.' : lpVisning === 'tavle' ? 'Dra oppgavene mellom kolonnene. Klikk på en oppgave for å endre den.' : 'Alle oppgaver med datoer og ansvarlig.', '<button class="btn" id="ny">+ Oppgave</button>') +
+  $('#innhold').innerHTML = sidehode('Oppgavetavle', lpVisning === 'gantt' ? 'Dra en stolpe for å flytte oppgaven, eller dra i kantene for å endre start og slutt.' : lpVisning === 'tavle' ? 'Dra oppgavene mellom kolonnene. Klikk på en oppgave for å endre den.' : 'Alle oppgaver med datoer, ansvarlig og risiko.', '<button class="btn" id="ny">+ Oppgave</button>') +
     `<div class="grid"><div class="kort s12 lilla">
       <div class="verktoylinje"><span class="smaa">Prosjekt</span><select id="filter"><option value="">Alle prosjekter</option>${PL.prosjekter.map(p => `<option value="${p.id}" ${p.id === lpFilter ? 'selected' : ''}>${esc(p.navn)}</option>`).join('')}</select>
         <span class="spacer"></span><div class="pv-faner" style="padding:0;border:0">${vis.map(([v, t]) => `<button type="button" data-vis="${v}" class="${v === lpVisning ? 'aktiv' : ''}">${t}</button>`).join('')}</div></div>
       <div id="lp-innhold"></div></div></div>`;
   const inn = $('#lp-innhold');
+  koblRisikoMerker(inn);
   $('#ny').onclick = () => redigerOppgave(null, 'gjore', { prosjektId: lpFilter || undefined });
   $('#filter').onchange = e => { lpFilter = e.target.value; huskLp(); visOppgavetavle(); };
   $$('[data-vis]').forEach(b => b.onclick = () => { lpVisning = b.dataset.vis; huskLp(); visOppgavetavle(); });
@@ -208,10 +239,10 @@ async function visOppgavetavle() {
 
   if (lpVisning === 'liste') {
     const liste = [...oppg].sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9'));
-    inn.innerHTML = liste.length ? `<div class="w-tabell"><table><thead><tr><th>Oppgave</th><th>Prosjekt</th><th>Ansvarlig</th><th>Start</th><th>Slutt</th><th>Dager</th><th>Status</th><th>Fremdrift</th></tr></thead><tbody>
+    inn.innerHTML = liste.length ? `<div class="w-tabell"><table><thead><tr><th>Oppgave</th><th>Prosjekt</th><th>Ansvarlig</th><th>Start</th><th>Slutt</th><th>Dager</th><th>Status</th><th>Fremdrift</th><th>Risiko før → etter</th></tr></thead><tbody>
       ${liste.map(o => { const p = PL.prosjekter.find(x => x.id === o.prosjektId); const kol = KOLONNER.find(k => k[0] === o.kolonne);
         return `<tr class="klikk" data-o="${o.id}" style="cursor:pointer"><td><b>${esc(o.tittel)}</b></td><td>${esc(p ? p.navn : '–')}</td><td>${esc(personNavn(o.ansvarlig) || '–')}</td><td>${visDato(o.start)}</td>
-          <td>${fristTekst(o.frist, o.kolonne === 'ferdig')}</td><td>${o.start && o.frist ? dagerMellom(o.start, o.frist) + 1 : '–'}</td><td>${st(kol ? kol[1] : '', { gjore: 'ny', pagar: 'pa', ferdig: 'ok' }[o.kolonne])}</td><td>${fremdriftBar(oppgFremdrift(o), KOL_FARGE[o.kolonne] || '#5b8cff')}</td></tr>`; }).join('')}
+          <td>${fristTekst(o.frist, o.kolonne === 'ferdig')}</td><td>${o.start && o.frist ? dagerMellom(o.start, o.frist) + 1 : '–'}</td><td>${st(kol ? kol[1] : '', { gjore: 'ny', pagar: 'pa', ferdig: 'ok' }[o.kolonne])}</td><td>${fremdriftBar(oppgFremdrift(o), KOL_FARGE[o.kolonne] || '#5b8cff')}</td><td>${risikoMerke(o) || '<span class="smaa">Ingen</span>'}</td></tr>`; }).join('')}
     </tbody></table></div>` : '<div class="tom">Ingen oppgaver ennå.</div>';
     $$('tr[data-o]', inn).forEach(tr => tr.onclick = () => redigerOppgave(PL.oppgaver.find(o => o.id === tr.dataset.o)));
     return;
@@ -223,7 +254,7 @@ async function visOppgavetavle() {
       ${her.map(o => { const p = PL.prosjekter.find(x => x.id === o.prosjektId); return `<div class="oppg" draggable="true" data-o="${o.id}" style="--kc:${p ? prosjektFarge(p) : f}">
         ${esc(o.tittel)}<small>${esc(p ? p.navn : '')}${o.ansvarlig ? ' · ' + esc(personNavn(o.ansvarlig)) : ''}</small>
         <small>${o.start || o.frist ? `${visDato(o.start)} – ${fristTekst(o.frist, k === 'ferdig')}` : ''}</small>
-        <div class="oppg-frem" title="Fremdrift ${oppgFremdrift(o)} %"><div class="bar"><span style="width:${oppgFremdrift(o)}%;background:${KOL_FARGE[k]}"></span></div><span>${oppgFremdrift(o)} %</span></div></div>`; }).join('')}
+        <div class="oppg-frem" title="Fremdrift ${oppgFremdrift(o)} %"><div class="bar"><span style="width:${oppgFremdrift(o)}%;background:${KOL_FARGE[k]}"></span></div><span>${oppgFremdrift(o)} %</span></div>${risikoMerke(o)}</div>`; }).join('')}
       <button class="lenkeknapp ny-her" data-kol="${k}">+ Legg til</button></div>`;
   }).join('')}</div>`;
   $$('.ny-her', inn).forEach(b => b.onclick = () => redigerOppgave(null, b.dataset.kol, { prosjektId: lpFilter || undefined }));
@@ -281,7 +312,7 @@ function gantt(el, prosjekter) {
         (r.type === 'p' ? '' : `background:${f};box-shadow:0 0 8px ${f};opacity:${r.o.kolonne === 'ferdig' ? .55 : 1}`) + (kanDra ? '' : ';cursor:default');
       const bar = r.start && r.slutt ? `<div class="gantt-bar ${r.type === 'p' ? 'gantt-prosjekt' : ''}" data-i="${i}" ${kanDra ? '' : 'data-laast="1"'} style="${stil}"
           title="${esc(navn)}: ${visDato(r.start)} – ${visDato(r.slutt)} (${dagerMellom(r.start, r.slutt) + 1} dager)${r.type === 'p' ? ` · ${pFrem} % ferdig` : ` · ${oppgFremdrift(r.o)} % ferdig`}"><span class="gh v"></span>${r.type === 'p' ? `<span class="gantt-frem" style="width:${pFrem}%"></span><span class="gantt-ptekst">${pFrem} %</span>` : `<span class="gantt-ofrem" style="width:${oppgFremdrift(r.o)}%"></span><span class="gantt-otekst">${esc(ansv)}${r.o.kolonne === 'pagar' ? ' · ' + oppgFremdrift(r.o) + ' %' : ''}</span>`}<span class="gh h"></span></div>` : '<span class="smaa" style="position:absolute;left:8px;top:11px">Mangler datoer – klikk for å legge inn</span>';
-      return `<div class="gantt-rad ${r.type === 'p' ? 'gantt-prad' : ''}" data-i="${i}"><div class="gantt-navn" title="${esc(navn)}">${r.type === 'o' ? '<span class="gantt-innrykk"></span>' : ''}${esc(navn)}</div>
+      return `<div class="gantt-rad ${r.type === 'p' ? 'gantt-prad' : ''}" data-i="${i}"><div class="gantt-navn" title="${esc(navn)}">${r.type === 'o' ? '<span class="gantt-innrykk"></span>' : ''}${esc(navn)} ${r.type === 'o' ? risikoMerke(r.o) : ''}</div>
         <div class="gantt-ansv">${esc(ansv || '–')}</div><div class="gantt-spor">${rutenett}${bar}</div></div>`;
     }).join('')}
   </div>

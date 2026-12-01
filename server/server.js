@@ -573,6 +573,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const k = db.prepare('SELECT * FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
     if (k.type !== 'klasse' && db.prepare('SELECT 1 FROM brukere WHERE klasse_id = ?').get(k.id)) feil(409, 'Gruppa har elever (også tidligere elever eller elever som venter). Flytt eller slett dem først.');
     if (db.prepare('SELECT 1 FROM prosjekter WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har prosjekter. Slett prosjektene eller flytt dem til en annen gruppe først.');
+    if (db.prepare('SELECT 1 FROM risiko WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har risikovurderinger. Slett dem først.');
     db.prepare('DELETE FROM klasser WHERE id = ?').run(k.id);   // klassekart, regler og lærertilgang slettes automatisk
     return { ok: true };
   });
@@ -592,7 +593,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   ].map(x => ({ id: x.id, navn: x.navn, rolle: x.rolle }));
   const ansvarligOk = (gruppe, id) => { const v = tekst(id, 40); if (!v) return null; if (!personerFor(gruppe).some(x => x.id === v)) feil(400, 'Den ansvarlige må være elev i gruppa eller lærer.'); return v; };
   const prosjektUt = (p) => ({ id: p.id, gruppeId: p.gruppe_id, navn: p.navn, beskrivelse: p.beskrivelse, ansvarlig: p.ansvarlig || '', start: p.start, frist: p.frist, status: p.status, opprettet: p.opprettet, endret: p.endret });
-  const oppgaveUt = (o) => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, beskrivelse: o.beskrivelse, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist, kolonne: o.kolonne, fremdrift: o.fremdrift, endret: o.endret });
+  const oppgaveUt = (o) => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, beskrivelse: o.beskrivelse, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist, kolonne: o.kolonne, fremdrift: o.fremdrift, risikoId: o.risiko_id || '', endret: o.endret });
   // Prosjektet går til «Pågår» når en oppgave startes, og til «Ferdig» når alle er ferdige (som i 1.22)
   function oppdaterProsjektStatus(pid) {
     const p = db.prepare('SELECT status FROM prosjekter WHERE id = ?').get(pid);
@@ -626,7 +627,19 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const personer = {};
     for (const g of new Set([...grupper, ...mineGrupper.map(k => k.id)])) personer[g] = personerFor(g);
     const gruppeNavn = Object.fromEntries(db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe'").all().filter(k => grupper.includes(k.id) || mineGrupper.some(m => m.id === k.id)).map(k => [k.id, k.navn]));
-    return { prosjekter: liste.map(prosjektUt), oppgaver: oppgaver.map(oppgaveUt), personer, grupper: gruppeNavn, kanLage: erLaerer(meg), mineGrupper };
+    // risiko for oppgavene (🛡 før → etter) og vurderingene man kan koble oppgaver til
+    const merker = {};
+    for (const o of oppgaver.filter(x => x.risiko_id)) {
+      const rv = db.prepare('SELECT * FROM risiko WHERE id = ?').get(o.risiko_id);
+      if (!rv) continue;
+      const rader = JSON.parse(rv.rader).filter(x => x.oppgaveId === o.id);
+      const forV = rader.length ? Math.max(...rader.map(x => (+x.s || 0) * (+x.k || 0))) : null;
+      const etterL = rader.map(x => (+x.s2 && +x.k2) ? x.s2 * x.k2 : null);
+      merker[o.id] = { risikoId: rv.id, rader: rader.length, for: forV, etter: rader.length && etterL.every(x => x !== null) ? Math.max(...etterL) : null, kanApne: serRisiko(meg, rv) };
+    }
+    const vurderinger = db.prepare('SELECT id, tittel, gruppe_id, prosjekt_id FROM risiko ORDER BY dato DESC').all()
+      .filter(rv => serRisiko(meg, db.prepare('SELECT * FROM risiko WHERE id = ?').get(rv.id))).map(rv => ({ id: rv.id, tittel: rv.tittel, gruppeId: rv.gruppe_id, prosjektId: rv.prosjekt_id || '' }));
+    return { prosjekter: liste.map(prosjektUt), oppgaver: oppgaver.map(oppgaveUt), personer, grupper: gruppeNavn, kanLage: erLaerer(meg), mineGrupper, risikoMerker: merker, vurderinger };
   });
   const lesProsjekt = (b, gammel) => {
     const navn = b.navn !== undefined ? tekst(b.navn, 100) : gammel?.navn;
@@ -658,6 +671,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   rute('DELETE', '/api/prosjekter/:id', ({ meg, p }) => {
     krevLaerer(meg);
     const g = hentProsjekt(meg, p.id);
+    db.prepare('UPDATE risiko SET prosjekt_id = NULL WHERE prosjekt_id = ?').run(g.id);
     db.prepare('DELETE FROM prosjekter WHERE id = ?').run(g.id);   // oppgavene slettes automatisk
     return { ok: true };
   });
@@ -675,8 +689,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const b = await lesJson(req);
     const pr = hentProsjekt(meg, tekst(b.prosjektId, 40));
     const v = lesOppgave(b, null, pr.gruppe_id), id = A.nyId(), t = A.naa();
-    db.prepare('INSERT INTO oppgaver (id, prosjekt_id, tittel, beskrivelse, ansvarlig, start, frist, kolonne, fremdrift, av, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, pr.id, v.tittel, v.beskrivelse, v.ansvarlig, v.start, v.frist, v.kolonne, v.fremdrift, meg.id, t, t);
+    const risikoId = b.risikoId ? kobleRisikoId(meg, tekst(b.risikoId, 40), pr) : null;
+    db.prepare('INSERT INTO oppgaver (id, prosjekt_id, tittel, beskrivelse, ansvarlig, start, frist, kolonne, fremdrift, risiko_id, av, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, pr.id, v.tittel, v.beskrivelse, v.ansvarlig, v.start, v.frist, v.kolonne, v.fremdrift, risikoId, meg.id, t, t);
+    if (risikoId) radForOppgave(risikoId, id, v.tittel);
     oppdaterProsjektStatus(pr.id);
     return oppgaveUt(db.prepare('SELECT * FROM oppgaver WHERE id = ?').get(id));
   });
@@ -685,8 +701,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const o = hentOppgave(meg, p.id), b = await lesJson(req);
     const pr = b.prosjektId !== undefined ? hentProsjekt(meg, tekst(b.prosjektId, 40)) : hentProsjekt(meg, o.prosjekt_id);
     const v = lesOppgave(b, o, pr.gruppe_id);
-    db.prepare('UPDATE oppgaver SET prosjekt_id = ?, tittel = ?, beskrivelse = ?, ansvarlig = ?, start = ?, frist = ?, kolonne = ?, fremdrift = ?, endret = ? WHERE id = ?')
-      .run(pr.id, v.tittel, v.beskrivelse, v.ansvarlig, v.start, v.frist, v.kolonne, v.fremdrift, A.naa(), o.id);
+    const risikoId = b.risikoId !== undefined ? (b.risikoId ? kobleRisikoId(meg, tekst(b.risikoId, 40), pr) : null) : o.risiko_id;
+    db.prepare('UPDATE oppgaver SET prosjekt_id = ?, tittel = ?, beskrivelse = ?, ansvarlig = ?, start = ?, frist = ?, kolonne = ?, fremdrift = ?, risiko_id = ?, endret = ? WHERE id = ?')
+      .run(pr.id, v.tittel, v.beskrivelse, v.ansvarlig, v.start, v.frist, v.kolonne, v.fremdrift, risikoId, A.naa(), o.id);
+    if (risikoId && risikoId !== o.risiko_id) radForOppgave(risikoId, o.id, v.tittel);
     oppdaterProsjektStatus(pr.id); if (pr.id !== o.prosjekt_id) oppdaterProsjektStatus(o.prosjekt_id);
     return oppgaveUt(db.prepare('SELECT * FROM oppgaver WHERE id = ?').get(o.id));
   });
@@ -694,6 +712,159 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const o = hentOppgave(meg, p.id);
     db.prepare('DELETE FROM oppgaver WHERE id = ?').run(o.id);
     oppdaterProsjektStatus(o.prosjekt_id);
+    return { ok: true };
+  });
+
+  /* --- Risikovurderinger (under Prosjektledelse) --- */
+  // Vurderingen hører til gruppa til den som laget den. Elever ser den bare hvis de er med (risiko_med)
+  // OG fortsatt er i den gruppa. Lærere ser vurderingene i gruppene de har tilgang til.
+  const R_STATUS = ['Utkast', 'Levert', 'Godkjent', 'Må forbedres'];
+  const SONER = ['rabygg', 'teknisk', 'vatrom', 'vindu'];
+  const erMed = (rid, eid) => !!db.prepare('SELECT 1 FROM risiko_med WHERE risiko_id = ? AND elev_id = ?').get(rid, eid);
+  function serRisiko(meg, rv) {
+    if (!rv) return false;
+    if (erLaerer(meg)) return harKlasse(meg, rv.gruppe_id);
+    return meg.klasse_id === rv.gruppe_id && erMed(rv.id, meg.id);
+  }
+  const hentRisiko = (meg, id) => { const rv = db.prepare('SELECT * FROM risiko WHERE id = ?').get(id); if (!serRisiko(meg, rv)) feil(404, 'Fant ikke risikovurderingen. Bare de som er med på den, kan åpne den.'); return rv; };
+  const medListe = (rid) => db.prepare("SELECT b.id, b.navn FROM risiko_med m JOIN brukere b ON b.id = m.elev_id WHERE m.risiko_id = ? ORDER BY b.navn COLLATE NOCASE").all(rid);
+  const risikoUt = (rv, meg) => {
+    const med = medListe(rv.id);
+    return { id: rv.id, gruppeId: rv.gruppe_id, eierId: rv.eier_id || '', eierNavn: rv.eier_id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(rv.eier_id)?.navn || '') : '',
+      prosjektId: rv.prosjekt_id || '', tittel: rv.tittel, dato: rv.dato, sone: rv.sone, rader: JSON.parse(rv.rader), status: rv.status, kommentar: rv.kommentar,
+      vurdertAv: rv.vurdert_av ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(rv.vurdert_av)?.navn || '') : '', vurdertTid: rv.vurdert_tid, levert: rv.levert,
+      endret: rv.endret, med, kanEndre: kanEndreRisiko(meg, rv) };
+  };
+  // elever kan endre så lenge den ikke er levert eller godkjent; lærere kan alltid
+  const kanEndreRisiko = (meg, rv) => erLaerer(meg) || ['Utkast', 'Må forbedres'].includes(rv.status);
+  const tall15 = (v, tom = false) => { const n = Math.round(Number(v)); return n >= 1 && n <= 5 ? n : (tom ? '' : 2); };
+  function rensRader(rader, gyldigeAnsvar) {
+    if (!Array.isArray(rader)) feil(400, 'Ugyldige rader.');
+    return rader.slice(0, 200).map(x => ({
+      id: tekst(x?.id, 40) || A.nyId(), operasjon: tekst(x?.operasjon, 300), fare: tekst(x?.fare, 1000),
+      s: tall15(x?.s), k: tall15(x?.k), tiltak: tekst(x?.tiltak, 1000), s2: tall15(x?.s2, true), k2: tall15(x?.k2, true),
+      ansvar: (Array.isArray(x?.ansvar) ? x.ansvar : []).filter(a => typeof a === 'string' && gyldigeAnsvar.has(a)).slice(0, 20),
+      utfort: !!x?.utfort, sone: SONER.includes(x?.sone) ? x.sone : '', oppgaveId: tekst(x?.oppgaveId, 40)
+    }));
+  }
+  // de som kan være ansvarlige for et tiltak: de som er med, og lærerne i gruppa
+  const ansvarFor = (rv) => new Set([...medListe(rv.id).map(x => x.id), ...personerFor(rv.gruppe_id).filter(x => x.rolle !== 'elev').map(x => x.id)]);
+  function prosjektForRisiko(meg, gruppe, id) {
+    if (!id) return null;
+    const p = db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id);
+    if (!p || p.gruppe_id !== gruppe || !serProsjekt(meg, p)) feil(400, 'Prosjektet må høre til samme gruppe som vurderingen.');
+    return p.id;
+  }
+  // kobler en oppgave til en vurdering (samme gruppe, og man må kunne se vurderingen)
+  function kobleRisikoId(meg, rid, pr) {
+    const rv = hentRisiko(meg, rid);
+    if (rv.gruppe_id !== pr.gruppe_id) feil(400, 'Risikovurderingen må høre til samme gruppe som prosjektet.');
+    return rv.id;
+  }
+  // lager en rad for oppgaven i vurderingen hvis den ikke har noen (som i 1.22)
+  function radForOppgave(rid, oppgaveId, tittel) {
+    const rv = db.prepare('SELECT rader, prosjekt_id, sone FROM risiko WHERE id = ?').get(rid); if (!rv) return;
+    const rader = JSON.parse(rv.rader);
+    if (rader.some(x => x.oppgaveId === oppgaveId)) return;
+    const tom = rader.find(x => !x.oppgaveId && !x.fare.trim() && !x.operasjon.trim());
+    if (tom) { tom.oppgaveId = oppgaveId; tom.operasjon = tittel; }
+    else rader.push({ id: A.nyId(), operasjon: tittel, fare: '', s: 2, k: 2, tiltak: '', s2: '', k2: '', ansvar: [], utfort: false, sone: '', oppgaveId });
+    const pid = rv.prosjekt_id || db.prepare('SELECT prosjekt_id FROM oppgaver WHERE id = ?').get(oppgaveId)?.prosjekt_id || null;
+    db.prepare('UPDATE risiko SET rader = ?, prosjekt_id = ?, endret = ? WHERE id = ?').run(JSON.stringify(rader), pid, A.naa(), rid);
+  }
+  // eleven er flyttet fra gruppa: hun er ikke lenger med på vurderingene der, og er ikke ansvarlig for tiltak der
+  function forlatRisiko(elevId, gruppe) {
+    for (const rv of db.prepare('SELECT r.id, r.rader FROM risiko r JOIN risiko_med m ON m.risiko_id = r.id WHERE m.elev_id = ? AND r.gruppe_id = ?').all(elevId, gruppe)) {
+      const rader = JSON.parse(rv.rader).map(x => ({ ...x, ansvar: (x.ansvar || []).filter(a => a !== elevId) }));
+      db.prepare('UPDATE risiko SET rader = ? WHERE id = ?').run(JSON.stringify(rader), rv.id);
+      db.prepare('DELETE FROM risiko_med WHERE risiko_id = ? AND elev_id = ?').run(rv.id, elevId);
+    }
+  }
+
+  rute('GET', '/api/risiko', ({ meg, url }) => {
+    const gruppe = url.searchParams.get('gruppe');
+    let liste = db.prepare('SELECT * FROM risiko ORDER BY dato DESC, opprettet DESC').all().filter(rv => serRisiko(meg, rv));
+    if (gruppe && erLaerer(meg)) liste = liste.filter(rv => rv.gruppe_id === gruppe);
+    const prosjekter = db.prepare('SELECT id, navn, gruppe_id FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(p.id)));
+    const ider = prosjekter.map(p => p.id);
+    const oppgaver = ider.length ? db.prepare(`SELECT id, prosjekt_id, tittel, ansvarlig, start, frist FROM oppgaver WHERE prosjekt_id IN (${ider.map(() => '?').join(',')})`).all(...ider) : [];
+    const grupper = [...new Set([...liste.map(rv => rv.gruppe_id), ...(erLaerer(meg) ? [] : [meg.klasse_id].filter(Boolean))])];
+    const personer = Object.fromEntries(grupper.map(g => [g, personerFor(g)]));
+    const mineGrupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id)) : [];
+    return { vurderinger: liste.map(rv => risikoUt(rv, meg)), prosjekter: prosjekter.map(p => ({ id: p.id, navn: p.navn, gruppeId: p.gruppe_id })),
+      oppgaver: oppgaver.map(o => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist })), personer, mineGrupper };
+  });
+  rute('POST', '/api/risiko', async ({ req, meg }) => {
+    const b = await lesJson(req);
+    let gruppe;
+    if (erLaerer(meg)) { gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe); }
+    else { if (!meg.klasse_id) feil(400, 'Du er ikke med i noen gruppe.'); gruppe = meg.klasse_id; }
+    const id = A.nyId(), t = A.naa();
+    const prosjekt = prosjektForRisiko(meg, gruppe, tekst(b.prosjektId, 40));
+    const rader = [{ id: A.nyId(), operasjon: '', fare: '', s: 2, k: 2, tiltak: '', s2: '', k2: '', ansvar: [], utfort: false, sone: '', oppgaveId: '' }];
+    db.prepare('INSERT INTO risiko (id, gruppe_id, eier_id, prosjekt_id, tittel, dato, sone, rader, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, gruppe, meg.id, prosjekt, tekst(b.tittel, 200), datoOk(b.dato) || A.naa().slice(0, 10), 'rabygg', JSON.stringify(rader), t, t);
+    if (!erLaerer(meg)) db.prepare('INSERT INTO risiko_med (risiko_id, elev_id) VALUES (?, ?)').run(id, meg.id);
+    return risikoUt(db.prepare('SELECT * FROM risiko WHERE id = ?').get(id), meg);
+  });
+  rute('PUT', '/api/risiko/:id', async ({ req, meg, p }) => {
+    const rv = hentRisiko(meg, p.id), b = await lesJson(req);
+    if (!kanEndreRisiko(meg, rv)) feil(409, rv.status === 'Godkjent' ? 'Vurderingen er godkjent og kan ikke endres.' : 'Vurderingen er levert. Den kan endres igjen hvis læreren setter «Må forbedres».');
+    const tittel = b.tittel !== undefined ? tekst(b.tittel, 200) : rv.tittel;
+    const dato = b.dato !== undefined ? (datoOk(b.dato) || rv.dato) : rv.dato;
+    const sone = b.sone !== undefined ? (SONER.includes(b.sone) ? b.sone : rv.sone) : rv.sone;
+    const prosjekt = b.prosjektId !== undefined ? prosjektForRisiko(meg, rv.gruppe_id, tekst(b.prosjektId, 40)) : rv.prosjekt_id;
+    const rader = b.rader !== undefined ? JSON.stringify(rensRader(b.rader, ansvarFor(rv))) : rv.rader;
+    db.prepare('UPDATE risiko SET tittel = ?, dato = ?, sone = ?, prosjekt_id = ?, rader = ?, endret = ? WHERE id = ?').run(tittel, dato, sone, prosjekt, rader, A.naa(), rv.id);
+    // oppgaver som har fått en rad i vurderingen, kobles til den
+    for (const x of JSON.parse(rader).filter(x => x.oppgaveId)) db.prepare("UPDATE oppgaver SET risiko_id = ? WHERE id = ? AND (risiko_id IS NULL OR risiko_id = '') AND prosjekt_id IN (SELECT id FROM prosjekter WHERE gruppe_id = ?)").run(rv.id, x.oppgaveId, rv.gruppe_id);
+    return risikoUt(db.prepare('SELECT * FROM risiko WHERE id = ?').get(rv.id), meg);
+  });
+  // legg til / fjern medelever (bare elever i samme gruppe)
+  rute('PUT', '/api/risiko/:id/med', async ({ req, meg, p }) => {
+    const rv = hentRisiko(meg, p.id), b = await lesJson(req);
+    if (!kanEndreRisiko(meg, rv)) feil(409, 'Vurderingen er levert og kan ikke endres nå.');
+    const ider = [...new Set((Array.isArray(b.med) ? b.med : []).filter(x => typeof x === 'string'))];
+    for (const e of ider) if (!db.prepare("SELECT 1 FROM brukere WHERE id = ? AND rolle = 'elev' AND klasse_id = ? AND status = 'aktiv' AND arkivert = 0").get(e, rv.gruppe_id)) feil(400, 'Medelever må være elever i samme gruppe.');
+    if (!erLaerer(meg) && !ider.includes(meg.id)) feil(400, 'Du kan ikke ta deg selv ut av vurderingen.');
+    transaksjon(db, () => {
+      const for_ = medListe(rv.id).map(x => x.id);
+      db.prepare('DELETE FROM risiko_med WHERE risiko_id = ?').run(rv.id);
+      ider.forEach(e => db.prepare('INSERT INTO risiko_med (risiko_id, elev_id) VALUES (?, ?)').run(rv.id, e));
+      // de som er tatt ut, er ikke lenger ansvarlige for tiltak
+      const ute = for_.filter(x => !ider.includes(x));
+      if (ute.length) {
+        const rader = JSON.parse(rv.rader).map(x => ({ ...x, ansvar: (x.ansvar || []).filter(a => !ute.includes(a)) }));
+        db.prepare('UPDATE risiko SET rader = ?, endret = ? WHERE id = ?').run(JSON.stringify(rader), A.naa(), rv.id);
+      }
+    });
+    return risikoUt(db.prepare('SELECT * FROM risiko WHERE id = ?').get(rv.id), meg);
+  });
+  rute('POST', '/api/risiko/:id/lever', ({ meg, p }) => {
+    const rv = hentRisiko(meg, p.id);
+    if (!['Utkast', 'Må forbedres'].includes(rv.status)) feil(409, 'Vurderingen er allerede levert.');
+    const rader = JSON.parse(rv.rader), v = (x) => (+x.s || 0) * (+x.k || 0), e = (x) => (+x.s2 && +x.k2) ? x.s2 * x.k2 : null;
+    const mangler = [];
+    if (!rv.tittel.trim()) mangler.push('arbeidsoppdrag');
+    if (!rader.some(x => x.fare.trim())) mangler.push('minst én fare');
+    if (rader.some(x => v(x) >= 10 && !x.tiltak.trim())) mangler.push('tiltak for alle farer med risiko 10 eller mer');
+    if (rader.some(x => x.tiltak.trim() && e(x) === null)) mangler.push('S og K etter tiltak på alle farer med tiltak');
+    if (mangler.length) feil(400, 'Før du leverer, mangler: ' + mangler.join(', ') + '.');
+    db.prepare("UPDATE risiko SET status = 'Levert', levert = ?, endret = ? WHERE id = ?").run(A.naa(), A.naa(), rv.id);
+    return risikoUt(db.prepare('SELECT * FROM risiko WHERE id = ?').get(rv.id), meg);
+  });
+  rute('PUT', '/api/risiko/:id/vurdering', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const rv = hentRisiko(meg, p.id), b = await lesJson(req);
+    const status = R_STATUS.includes(b.status) ? b.status : feil(400, 'Ugyldig status.');
+    db.prepare('UPDATE risiko SET status = ?, kommentar = ?, vurdert_av = ?, vurdert_tid = ?, endret = ? WHERE id = ?').run(status, tekst(b.kommentar, 2000), meg.id, A.naa(), A.naa(), rv.id);
+    return risikoUt(db.prepare('SELECT * FROM risiko WHERE id = ?').get(rv.id), meg);
+  });
+  rute('DELETE', '/api/risiko/:id', ({ meg, p }) => {
+    const rv = hentRisiko(meg, p.id);
+    if (!erLaerer(meg) && (rv.eier_id !== meg.id || rv.status !== 'Utkast')) feil(403, 'Bare den som laget vurderingen kan slette den, og bare før den er levert.');
+    db.prepare("UPDATE oppgaver SET risiko_id = NULL WHERE risiko_id = ?").run(rv.id);
+    db.prepare('DELETE FROM risiko WHERE id = ?').run(rv.id);
     return { ok: true };
   });
 
@@ -753,7 +924,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       status = b.status;
     }
     db.prepare('UPDATE brukere SET navn = ?, klasse_id = ?, stamklasse_id = ?, status = ? WHERE id = ?').run(navn, klasseId, stamklasse, status, e.id);
-    if (e.klasse_id && e.klasse_id !== klasseId) fjernAnsvar(e.id, e.klasse_id);   // flyttet: ansvar i den gamle gruppa blir tomt
+    if (e.klasse_id && e.klasse_id !== klasseId) { fjernAnsvar(e.id, e.klasse_id); forlatRisiko(e.id, e.klasse_id); }   // flyttet: ansvar og risikovurderinger i den gamle gruppa slippes
     if (status === 'stengt') A.slettAlleOkter(db, e.id);
     return brukerUt(hentElev(e.id));
   });
@@ -779,7 +950,9 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       leverte: db.prepare('SELECT COUNT(*) AS n FROM logger WHERE elev_id = ? AND levert IS NOT NULL').get(e.id).n,
       bilder: media.find(m => m.type === 'bilde')?.n || 0, videoer: media.find(m => m.type === 'video')?.n || 0,
       bytes: media.reduce((s, m) => s + m.b, 0),
-      elevbilde: !!db.prepare('SELECT 1 FROM elevbilder WHERE elev_id = ?').get(e.id)
+      elevbilde: !!db.prepare('SELECT 1 FROM elevbilder WHERE elev_id = ?').get(e.id),
+      risiko: db.prepare('SELECT COUNT(*) AS n FROM risiko WHERE eier_id = ?').get(e.id).n,
+      risikoFelles: db.prepare('SELECT COUNT(*) AS n FROM risiko WHERE eier_id = ? AND id IN (SELECT risiko_id FROM risiko_med WHERE elev_id != ?)').get(e.id, e.id).n
     };
   });
   function slettMediaFiler(filer) {
@@ -799,11 +972,25 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
         slettet.push('logger');
       }
       if (b.elevbilde && slettElevbilde(e.id)) slettet.push('elevbilde');
+      if (b.risiko) {
+        // vurderinger eleven laget: slettes, men felles vurderinger beholdes for de andre som er med
+        for (const rv of db.prepare('SELECT id FROM risiko WHERE eier_id = ?').all(e.id)) {
+          const andre = db.prepare('SELECT COUNT(*) AS n FROM risiko_med WHERE risiko_id = ? AND elev_id != ?').get(rv.id, e.id).n;
+          if (andre) db.prepare('UPDATE risiko SET eier_id = NULL WHERE id = ?').run(rv.id);
+          else { db.prepare('UPDATE oppgaver SET risiko_id = NULL WHERE risiko_id = ?').run(rv.id); db.prepare('DELETE FROM risiko WHERE id = ?').run(rv.id); }
+        }
+        if (e.klasse_id) forlatRisiko(e.id, e.klasse_id);
+        db.prepare('DELETE FROM risiko_med WHERE elev_id = ?').run(e.id);
+        slettet.push('risiko');
+      }
       if (b.konto) {
         const igjen = db.prepare('SELECT COUNT(*) AS n FROM logger WHERE elev_id = ?').get(e.id).n
           + db.prepare('SELECT COUNT(*) AS n FROM media WHERE eier_id = ?').get(e.id).n
-          + db.prepare('SELECT COUNT(*) AS n FROM elevbilder WHERE elev_id = ?').get(e.id).n;
+          + db.prepare('SELECT COUNT(*) AS n FROM elevbilder WHERE elev_id = ?').get(e.id).n
+          + db.prepare('SELECT COUNT(*) AS n FROM risiko WHERE eier_id = ?').get(e.id).n;
         A.slettAlleOkter(db, e.id);
+        if (e.klasse_id) forlatRisiko(e.id, e.klasse_id);
+        db.prepare('DELETE FROM risiko_med WHERE elev_id = ?').run(e.id);
         db.prepare('DELETE FROM regler WHERE a = ? OR b = ?').run(e.id, e.id);
         fjernAnsvar(e.id);
         if (!igjen) { db.prepare('DELETE FROM brukere WHERE id = ?').run(e.id); slettet.push('konto'); }
@@ -1125,6 +1312,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/utstilling.js': [path.join(__dirname, 'web', 'utstilling.js'), 'text/javascript; charset=utf-8'],
     '/klassekart.js': [path.join(__dirname, 'web', 'klassekart.js'), 'text/javascript; charset=utf-8'],
     '/prosjekter.js': [path.join(__dirname, 'web', 'prosjekter.js'), 'text/javascript; charset=utf-8'],
+    '/risiko.js': [path.join(__dirname, 'web', 'risiko.js'), 'text/javascript; charset=utf-8'],
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };

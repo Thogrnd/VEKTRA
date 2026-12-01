@@ -552,3 +552,46 @@ test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen f
   assert.equal((await admin.del('/api/prosjekter/' + p.id)).status, 200);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM oppgaver WHERE prosjekt_id = ?').get(p.id).n, 0);
 });
+
+test('Risikovurderinger: felles i gruppa, levering og lærerens vurdering, tilgang følger gruppa', async () => {
+  const g1 = (await admin.post('/api/klasser', { navn: 'Risikogruppe 1' })).data;
+  const g2 = (await admin.post('/api/klasser', { navn: 'Risikogruppe 2' })).data;
+  const ny = async (navn, g) => {
+    const k = klient();
+    await k.post('/api/registrer', { navn, epost: `${navn.toLowerCase()}@risiko.no`, klassekode: g.kode, passord: 'passord-123' });
+    const e = (await admin.get(`/api/elever?klasse=${g.id}&status=venter`)).data.find(x => x.navn === navn);
+    await admin.post(`/api/elever/${e.id}/godkjenn`, {});
+    await k.post('/api/logginn', { epost: `${navn.toLowerCase()}@risiko.no`, passord: 'passord-123' });
+    return { k, id: e.id };
+  };
+  const a = await ny('Rita', g1), b = await ny('Rolf', g1), c = await ny('Rune', g2);
+  const p = (await admin.post('/api/prosjekter', { navn: 'Vegg', gruppeId: g1.id })).data;
+  const o = (await a.k.post('/api/oppgaver', { prosjektId: p.id, tittel: 'Kappe stendere' })).data;
+  // Rita lager vurdering; Rolf ser den ikke før han er med
+  const v = (await a.k.post('/api/risiko', { tittel: 'Kappe stendere', prosjektId: p.id })).data;
+  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 0);
+  assert.equal((await a.k.put(`/api/risiko/${v.id}/med`, { med: [a.id, c.id] })).status, 400);   // annen gruppe
+  assert.equal((await a.k.put(`/api/risiko/${v.id}/med`, { med: [a.id, b.id] })).status, 200);
+  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 1);
+  assert.equal((await c.k.get('/api/risiko')).data.vurderinger.length, 0);
+  // Rolf fyller ut og kobler oppgaven; ansvar må være en som er med
+  const rader = [{ fare: 'Kutt fra kappsag', s: 3, k: 4, tiltak: 'Verneutstyr', s2: 1, k2: 4, ansvar: [a.id, c.id], oppgaveId: o.id }];
+  const lagret = (await b.k.put('/api/risiko/' + v.id, { rader })).data;
+  assert.deepEqual(lagret.rader[0].ansvar, [a.id]);
+  const merke = (await a.k.get('/api/prosjekter')).data.risikoMerker[o.id];
+  assert.deepEqual([merke.for, merke.etter], [12, 4]);
+  // levering låser, lærer vurderer
+  assert.equal((await b.k.post(`/api/risiko/${v.id}/lever`)).status, 200);
+  assert.equal((await a.k.put('/api/risiko/' + v.id, { tittel: 'Endret' })).status, 409);
+  assert.equal((await a.k.put(`/api/risiko/${v.id}/vurdering`, { status: 'Godkjent' })).status, 403);
+  assert.equal((await admin.put(`/api/risiko/${v.id}/vurdering`, { status: 'Må forbedres', kommentar: 'Mer om støv' })).data.status, 'Må forbedres');
+  assert.equal((await a.k.put('/api/risiko/' + v.id, { tittel: 'Kappe stendere (rettet)' })).status, 200);
+  // Rolf flyttes til gruppe 2: mister tilgangen og er ikke lenger med
+  await admin.patch(`/api/elever/${b.id}`, { klasseId: g2.id });
+  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 0);
+  assert.deepEqual((await a.k.get('/api/risiko')).data.vurderinger[0].med.map(x => x.navn), ['Rita']);
+  // Rolf kan ikke slette (ikke eier); Rita kan ikke slette etter levering, men lærer kan
+  assert.equal((await admin.del('/api/klasser/' + g1.id)).status, 409);
+  assert.equal((await admin.del('/api/risiko/' + v.id)).status, 200);
+  assert.equal((await admin.get('/api/prosjekter')).data.oppgaver.find(x => x.id === o.id).risikoId, '');
+});

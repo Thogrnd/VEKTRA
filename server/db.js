@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 8;
+const SKJEMA_VERSJON = 9;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -191,6 +191,34 @@ function apneDb(dataMappe) {
     );
     CREATE INDEX IF NOT EXISTS oppgaver_prosjekt ON oppgaver(prosjekt_id);
   `);
+  // --- versjon 9: risikovurderinger (under Prosjektledelse). Hører til gruppa til den som laget den.
+  // De som er med (risiko_med), ser og fyller ut den samme vurderingen – bare så lenge de er i den gruppa.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS risiko (
+      id TEXT PRIMARY KEY,
+      gruppe_id TEXT NOT NULL REFERENCES klasser(id),
+      eier_id TEXT,
+      prosjekt_id TEXT,
+      tittel TEXT NOT NULL DEFAULT '',
+      dato TEXT NOT NULL DEFAULT '',
+      sone TEXT NOT NULL DEFAULT 'rabygg',
+      rader TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'Utkast' CHECK (status IN ('Utkast','Levert','Godkjent','Må forbedres')),
+      kommentar TEXT NOT NULL DEFAULT '',
+      vurdert_av TEXT,
+      vurdert_tid TEXT,
+      levert TEXT,
+      opprettet TEXT NOT NULL,
+      endret TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS risiko_gruppe ON risiko(gruppe_id);
+    CREATE TABLE IF NOT EXISTS risiko_med (
+      risiko_id TEXT NOT NULL REFERENCES risiko(id) ON DELETE CASCADE,
+      elev_id TEXT NOT NULL REFERENCES brukere(id) ON DELETE CASCADE,
+      PRIMARY KEY (risiko_id, elev_id)
+    );
+  `);
+  if (!kolonner('oppgaver').includes('risiko_id')) db.exec('ALTER TABLE oppgaver ADD COLUMN risiko_id TEXT;');
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }
