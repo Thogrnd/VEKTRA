@@ -90,10 +90,21 @@ function bekreft(tekst, { ja = 'Ja', nei = 'Avbryt', fare = false, tittel = 'Er 
     m.el.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (b) { m.lukk(); res(b.dataset.v === '1'); } });
   });
 }
-function info(tittel, html) {
-  const m = modal(`<h2>${esc(tittel)}</h2>${html}<div class="knapper"><button class="btn" data-ok>OK</button></div>`);
+function info(tittel, html, melding) {
+  const m = modal(`<h2>${esc(tittel)}</h2>${html}
+    ${melding ? `<div class="felt" style="margin-top:14px"><span>Melding du kan lime inn i Teams eller e-post</span><textarea readonly data-melding style="min-height:190px">${esc(melding)}</textarea></div>` : ''}
+    <div class="knapper">${melding ? '<button class="btn sek" data-kopier>Kopier melding</button>' : ''}<button class="btn" data-ok>OK</button></div>`);
   $('[data-ok]', m.el).onclick = m.lukk;
+  const k = $('[data-kopier]', m.el);
+  if (k) k.onclick = () => kopier(melding, $('[data-melding]', m.el));
 }
+/* Kopier tekst til utklippstavla (med reserve hvis nettleseren ikke tillater det) */
+async function kopier(tekst, felt) {
+  try { await navigator.clipboard.writeText(tekst); toast('Meldingen er kopiert. Lim den inn med Ctrl+V.'); }
+  catch { if (felt) { felt.focus(); felt.select(); } toast('Kunne ikke kopiere automatisk. Teksten er merket – trykk Ctrl+C.', true); }
+}
+const adresse = () => location.origin;
+const fornavn = (navn) => String(navn || '').trim().split(/\s+/)[0];
 let toastTimer;
 function toast(t, feil = false) {
   $$('.toast').forEach(x => x.remove());
@@ -452,7 +463,7 @@ async function visKlasser() {
     kort('Klasser', klasser.length ? `<div class="w-tabell"><table><thead><tr><th>Klasse</th><th>Skoleår</th><th>Klassekode</th><th>Elever</th><th></th></tr></thead><tbody>
       ${klasser.map(k => `<tr><td><b>${esc(k.navn)}</b></td><td>${esc(k.skolear || '–')}</td>
         <td>${k.kodeAktiv ? `<span class="w-kode">${esc(k.kode)}</span>` : st('Kode stengt', 'hoy')}</td><td>${k.aktive}${k.venter ? ` <span class="smaa">(+${k.venter} venter)</span>` : ''}</td>
-        <td><div class="w-knapper"><button class="btn sek liten" data-nykode="${k.id}">Ny kode</button>
+        <td><div class="w-knapper">${k.kodeAktiv ? `<button class="btn sek liten" data-kodemelding="${k.id}">Melding til elevene</button>` : ''}<button class="btn sek liten" data-nykode="${k.id}">Ny kode</button>
           <button class="btn sek liten" data-kodeav="${k.id}" data-aktiv="${k.kodeAktiv ? 1 : 0}">${k.kodeAktiv ? 'Steng kode' : 'Åpne kode'}</button>
           <button class="btn sek liten" data-endreklasse="${k.id}">Endre</button></div></td></tr>`).join('')}
       </tbody></table></div><div class="smaa" style="margin-top:8px">Steng koden når alle elevene har registrert seg, så ingen andre kan bruke den.</div>`
@@ -479,7 +490,11 @@ async function visKlasser() {
   $$('[data-nykode]').forEach(b => b.onclick = async () => {
     if (!await bekreft('Den gamle koden slutter å virke. Elever som allerede er registrert, påvirkes ikke.', { ja: 'Lag ny kode', tittel: 'Ny klassekode?' })) return;
     const r = await prov(() => post(`/klasser/${b.dataset.nykode}/ny-kode`));
-    if (r) { info('Ny klassekode', `<p>Den nye koden for ${esc(r.navn)} er:</p><p class="w-kode">${esc(r.kode)}</p>`); visKlasser(); }
+    if (r) { info('Ny klassekode', `<p>Den nye koden for ${esc(r.navn)} er:</p><p class="w-kode">${esc(r.kode)}</p>`, `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med klassekoden»\n3. Skriv fornavnet ditt, e-posten din og klassekoden: ${r.kode}\n4. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`); visKlasser(); }
+  });
+  $$('[data-kodemelding]').forEach(b => b.onclick = () => {
+    const r = klasser.find(k => k.id === b.dataset.kodemelding);
+    info(`Klassekode for ${r.navn}`, `<p class="w-kode">${esc(r.kode)}</p>`, `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med klassekoden»\n3. Skriv fornavnet ditt, e-posten din og klassekoden: ${r.kode}\n4. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`);
   });
   $$('[data-kodeav]').forEach(b => b.onclick = async () => {
     if (await prov(() => patch(`/klasser/${b.dataset.kodeav}`, { kodeAktiv: b.dataset.aktiv !== '1' }))) visKlasser();
@@ -496,7 +511,9 @@ async function visKlasser() {
   $$('[data-nullstill]').forEach(b => b.onclick = async () => {
     if (!await bekreft('Eleven får et midlertidig passord og må velge et nytt ved neste innlogging.', { ja: 'Lag nytt passord', tittel: 'Nytt passord?' })) return;
     const r = await prov(() => post(`/elever/${b.dataset.nullstill}/nullstill-passord`));
-    if (r) info('Midlertidig passord', `<p>Gi eleven dette passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Eleven må velge et nytt passord ved neste innlogging.</p>`);
+    const e = elever.find(x => x.id === b.dataset.nullstill) || {};
+    if (r) info('Midlertidig passord', `<p>Gi eleven dette passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Eleven må velge et nytt passord ved neste innlogging.</p>`,
+      `Hei ${fornavn(e.navn)}!\n\nDu har fått et nytt passord til VEKTRA.\n\nAdresse: ${adresse()}\nE-post: ${e.epost || ''}\nMidlertidig passord: ${r.midlertidigPassord}\n\nDu velger ditt eget passord når du logger inn.\n\nHilsen ${meg.navn}`);
   });
 }
 
@@ -512,7 +529,7 @@ function klasseSkjema(k) {
     const r = await prov(() => k ? patch('/klasser/' + k.id, { navn: f.navn.value, skolear: f.skolear.value }) : post('/klasser', { navn: f.navn.value, skolear: f.skolear.value }), $('#ksfeil', m.el));
     if (!r) return;
     m.lukk(); valgtKlasse = r.id; visKlasser();
-    if (!k) info('Klassen er laget', `<p>Gi elevene i ${esc(r.navn)} denne klassekoden. De bruker den når de registrerer seg:</p><p class="w-kode">${esc(r.kode)}</p>`);
+    if (!k) info('Klassen er laget', `<p>Gi elevene i ${esc(r.navn)} denne klassekoden. De bruker den når de registrerer seg:</p><p class="w-kode">${esc(r.kode)}</p>`, `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med klassekoden»\n3. Skriv fornavnet ditt, e-posten din og klassekoden: ${r.kode}\n4. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`);
   };
 }
 
@@ -534,7 +551,8 @@ async function visLaerere() {
     $('#nl', m.el).onsubmit = async e => {
       e.preventDefault(); const f = e.target;
       const r = await prov(() => post('/laerere', { navn: f.navn.value, epost: f.epost.value }), $('#nlfeil', m.el));
-      if (r) { m.lukk(); visLaerere(); info('Læreren er laget', `<p>Gi ${esc(r.bruker.navn)} dette midlertidige passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Passordet må byttes ved første innlogging.</p>`); }
+      if (r) { m.lukk(); visLaerere(); info('Læreren er laget', `<p>Gi ${esc(r.bruker.navn)} dette midlertidige passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Passordet må byttes ved første innlogging.</p>`,
+        `Hei ${fornavn(r.bruker.navn)}!\n\nDu har fått en lærerkonto i VEKTRA.\n\nAdresse: ${adresse()}\nE-post: ${r.bruker.epost}\nMidlertidig passord: ${r.midlertidigPassord}\n\nDu velger ditt eget passord første gang du logger inn.\n\nHilsen ${meg.navn}`); }
     };
   };
   $$('[data-steng]').forEach(b => b.onclick = async () => {
