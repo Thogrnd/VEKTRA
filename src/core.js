@@ -5,8 +5,6 @@ const api = window.klarApi || null;            // finnes bare i det installerte 
 /* TESTKNAPPER: «Slett valgte» i avvik og risikovurderinger. Bare for testing.
    SKAL FJERNES i endelig versjon: sett til false (eller slett alt som bruker TESTKNAPPER). */
 const TESTKNAPPER = true;
-const STANDARD_PW = '63f61a28f36649c3630ad9dba1718dbf2076368e63e6594202860fdf4f8aeaf4';      // felles lærerpassord: Malakoff
-const GAMMELT_PW = '25a2c693d1d9835d8f9c6636fa7e60ec7c4bbfc7a49a5bd735bc889f3638a7c4';      // tidligere standardpassord
 
 /* ============ Hjelpefunksjoner ============ */
 const $ = (s, el = document) => el.querySelector(s);
@@ -31,7 +29,7 @@ function blander(a) { const b = [...a]; for (let i = b.length - 1; i > 0; i--) {
 function standardData() {
   return {
     versjon: 2,
-    innst: { navn: '', rolle: 'laerer', klasse: '', pwHash: STANDARD_PW, tema: 'mork', fullfortOppstart: false },
+    innst: { navn: '', rolle: 'laerer', klasse: '', tema: 'mork', fullfortOppstart: false },
     klasser: [],     // {id, navn, regler}
     elever: [],      // {id, navn, klasseId, bilde}
     laerere: [],     // {id, navn, epost}
@@ -49,7 +47,7 @@ function migrer(d) {
   const gammel = !d.versjon || d.versjon < 2;
   for (const k of Object.keys(s)) if (d[k] === undefined) d[k] = s[k];
   d.innst = Object.assign({}, s.innst, d.innst);
-  if (d.innst.pwHash === GAMMELT_PW) d.innst.pwHash = STANDARD_PW;   // bytt det gamle standardpassordet til det nye
+  delete d.innst.pwHash;   // lærerpassordet er fjernet (1.20.0); gamle hasher slettes fra datafila
   if (gammel) {
     // versjon 1 -> 2: elevene flyttes ut av klassene, og bare fornavnet beholdes
     (d.klasser || []).forEach(k => {

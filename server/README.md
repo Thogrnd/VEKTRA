@@ -1,0 +1,49 @@
+# VEKTRA-server (VEKTRA 2.0)
+
+Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 eller nyere, med SQLite innebygd i Node. Ingen eksterne pakker og ingen Docker.
+
+## Status (2.0.0-alfa.1)
+- Innlogging med e-post og passord. Passordene krypteres med scrypt, og økten varer i 30 dager.
+- Klasser med klassekode (6 tegn) som kan byttes og stenges.
+- Eleven registrerer seg med fornavn, e-post, passord og klassekode. Kontoen **venter** til en lærer godkjenner den.
+- Læreren kan godkjenne, avvise, stenge og flytte elever, og nullstille passord (midlertidig passord som eleven må bytte).
+- Administratoren lager lærerkontoer.
+- Loggbok: eleven skriver logger med bilder og video. **Lever** gjør ferdige logger synlige for læreren, og tilbakemeldingen vises for eleven. En levert logg er låst.
+- Tilgangen sjekkes på serveren. Eleven ser bare sine egne logger og filer, og læreren ser bare det som er levert.
+- Sikkerhetskopi av databasen hver natt (de siste 14 beholdes), og grense på antall innloggingsforsøk.
+
+**Ikke laget ennå:** nettleserversjonen (skjermbildene), Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS).
+
+## Kjøre lokalt
+```
+cd server
+npm start
+npm test
+```
+
+## Første gang
+```
+node admin.js ny-admin "Thomas Grøndahl" thomasg@ofk.no
+```
+Kommandoen skriver ut et midlertidig passord. Du må velge et nytt passord første gang du logger inn.
+
+## Innstillinger
+| Variabel | Standard | Forklaring |
+|---|---|---|
+| `VEKTRA_PORT` | 3000 | Porten serveren lytter på |
+| `VEKTRA_HOST` | 127.0.0.1 | Bare lokalt. Tailscale Funnel sender videre hit |
+| `VEKTRA_DATA` | `./data` | Database, mediefiler og sikkerhetskopier |
+
+## API (kort)
+Alle forespørsler som endrer noe må ha hodet `X-VEKTRA: 1`.
+
+| | |
+|---|---|
+| `POST /api/registrer` | Elev registrerer seg med klassekode |
+| `POST /api/logginn`, `POST /api/loggut`, `GET /api/meg`, `POST /api/meg/passord` | Innlogging og egen konto |
+| `GET/POST /api/klasser`, `PATCH /api/klasser/:id`, `POST /api/klasser/:id/ny-kode` | Klasser (lærer) |
+| `GET /api/elever`, `POST /api/elever/:id/godkjenn`, `…/avvis`, `…/nullstill-passord`, `PATCH /api/elever/:id` | Elever (lærer) |
+| `GET/POST /api/laerere`, `PATCH /api/laerere/:id` | Lærere (admin) |
+| `GET/POST /api/logger`, `PUT/DELETE /api/logger/:id`, `POST /api/logger/lever` | Loggbok |
+| `PUT /api/logger/:id/tilbakemelding`, `GET /api/oversikt/:klasse` | Tilbakemelding og Lærerens oversikt |
+| `POST /api/media`, `GET /api/media/:fil` | Bilder (maks 15 MB) og video (maks 250 MB) |

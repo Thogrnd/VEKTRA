@@ -1,0 +1,526 @@
+/* VEKTRA-server – HTTP-server med innlogging, klasser, elever og loggbok.
+   Kjører med Node.js 22.13 eller nyere, uten eksterne pakker.
+   Innstillinger (miljøvariabler):
+     VEKTRA_PORT  porten serveren lytter på (standard 3000, bare på localhost)
+     VEKTRA_HOST  adressen den lytter på (standard 127.0.0.1 – Tailscale Funnel sender videre hit)
+     VEKTRA_DATA  mappa for database, mediefiler og sikkerhetskopier (standard ./data) */
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { apneDb, transaksjon } = require('./db');
+const A = require('./auth');
+
+const VERSJON = require('./package.json').version;
+const MAKS_JSON = 256 * 1024;                     // største JSON-forespørsel
+const MAKS_LOGG = 64 * 1024;                      // største logg (tekst)
+const MEDIA = {                                   // tillatte filtyper og største størrelse
+  'image/jpeg': { type: 'bilde', ext: 'jpg', maks: 15e6 },
+  'image/png': { type: 'bilde', ext: 'png', maks: 15e6 },
+  'image/webp': { type: 'bilde', ext: 'webp', maks: 15e6 },
+  'video/mp4': { type: 'video', ext: 'mp4', maks: 250e6 },
+  'video/webm': { type: 'video', ext: 'webm', maks: 250e6 },
+  'video/quicktime': { type: 'video', ext: 'mov', maks: 250e6 }
+};
+
+class Feil extends Error { constructor(kode, melding) { super(melding); this.kode = kode; } }
+const feil = (kode, melding) => { throw new Feil(kode, melding); };
+
+function lagServer({ dataMappe }) {
+  const db = apneDb(dataMappe);
+  const mediaMappe = path.join(dataMappe, 'media');
+  fs.mkdirSync(mediaMappe, { recursive: true });
+  const loggInnGrense = new A.Grense(10, 15);      // 10 forsøk per 15 min per IP + e-post
+  const registrerGrense = new A.Grense(20, 60);    // 20 registreringer per time per IP
+
+  /* ---------- hjelpere ---------- */
+  const klientIp = (req) => {
+    const fra = req.socket.remoteAddress || '';
+    const lokal = fra === '127.0.0.1' || fra === '::1' || fra === '::ffff:127.0.0.1';
+    const ff = req.headers['x-forwarded-for'];
+    return lokal && ff ? String(ff).split(',')[0].trim() : fra;
+  };
+  const erHttps = (req) => req.headers['x-forwarded-proto'] === 'https' || !!req.socket.encrypted;
+  const lesCookie = (req, navn) => {
+    for (const del of String(req.headers.cookie || '').split(';')) {
+      const [k, ...v] = del.trim().split('=');
+      if (k === navn) return decodeURIComponent(v.join('='));
+    }
+    return null;
+  };
+  const settCookie = (req, res, verdi, utloper) => {
+    const deler = [`vektra=${encodeURIComponent(verdi)}`, 'Path=/', 'HttpOnly', 'SameSite=Strict'];
+    if (erHttps(req)) deler.push('Secure');
+    deler.push(utloper ? `Expires=${new Date(utloper).toUTCString()}` : 'Max-Age=0');
+    res.setHeader('Set-Cookie', deler.join('; '));
+  };
+  const send = (res, kode, data) => {
+    const tekst = JSON.stringify(data);
+    res.writeHead(kode, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(tekst);
+  };
+  const lesJson = (req) => new Promise((ok, nei) => {
+    if (!String(req.headers['content-type'] || '').startsWith('application/json')) return nei(new Feil(415, 'Forventet JSON.'));
+    let str = 0; const biter = [];
+    req.on('data', b => { str += b.length; if (str > MAKS_JSON) { nei(new Feil(413, 'For stor forespørsel.')); req.destroy(); } else biter.push(b); });
+    req.on('end', () => { try { ok(biter.length ? JSON.parse(Buffer.concat(biter).toString('utf8')) : {}); } catch { nei(new Feil(400, 'Ugyldig JSON.')); } });
+    req.on('error', nei);
+  });
+  const tekst = (v, maks = 200) => typeof v === 'string' ? v.trim().slice(0, maks) : '';
+  const epostOk = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 200;
+  const erLaerer = (b) => b && (b.rolle === 'laerer' || b.rolle === 'admin');
+  const krevLaerer = (b) => { if (!erLaerer(b)) feil(403, 'Bare for lærere.'); };
+  const krevAdmin = (b) => { if (!b || b.rolle !== 'admin') feil(403, 'Bare for administrator.'); };
+  const krevElev = (b) => { if (!b || b.rolle !== 'elev') feil(403, 'Bare for elever.'); };
+
+  const brukerUt = (b) => ({ id: b.id, rolle: b.rolle, navn: b.navn, epost: b.epost, klasseId: b.klasse_id || null,
+    status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet });
+  const klasseUt = (k) => ({ id: k.id, navn: k.navn, skolear: k.skolear, kode: k.kode, kodeAktiv: !!k.kode_aktiv, opprettet: k.opprettet });
+  const loggUt = (l, medElev) => {
+    const ut = { ...JSON.parse(l.data), id: l.id, dato: l.dato, status: l.status, levert: l.levert, opprettet: l.opprettet, endret: l.endret,
+      tilbakemelding: l.tilbakemelding ? JSON.parse(l.tilbakemelding) : null, elev: l.elev_id, klasseId: l.klasse_id };
+    if (medElev) ut.elevNavn = l.elev_navn;
+    return ut;
+  };
+
+  /* Rens en logg fra klienten: bare kjente felt, riktige typer */
+  function rensLogg(inn, elevId) {
+    const dato = /^\d{4}-\d{2}-\d{2}$/.test(inn.dato) ? inn.dato : new Date().toISOString().slice(0, 10);
+    const status = inn.status === 'ferdig' ? 'ferdig' : 'utkast';
+    const liste = (v) => Array.isArray(v) ? v.slice(0, 50).map(x => typeof x === 'string' ? x.slice(0, 200) : (x && typeof x === 'object' ? JSON.parse(JSON.stringify(x)) : null)).filter(x => x !== null) : [];
+    const media = Array.isArray(inn.media) ? inn.media.slice(0, 20).map(m => ({ fil: tekst(m?.fil, 80), type: m?.type === 'video' ? 'video' : 'bilde', navn: tekst(m?.navn, 200) })) : [];
+    for (const m of media) {
+      const r = db.prepare('SELECT eier_id FROM media WHERE fil = ?').get(m.fil);
+      if (!r || r.eier_id !== elevId) feil(400, 'Loggen viser til et bilde eller en video som ikke finnes.');
+    }
+    const vurdering = Number.isInteger(inn.vurdering) && inn.vurdering >= 1 && inn.vurdering <= 6 ? inn.vurdering : null;
+    const timer = inn.timer === '' || inn.timer == null ? '' : Math.max(0, Math.min(24, Number(inn.timer) || 0));
+    const data = { dato, timer, okt: tekst(inn.okt), prosjektId: tekst(inn.prosjektId, 40), oppgaveId: tekst(inn.oppgaveId, 40),
+      gjort: tekst(inn.gjort, 5000), bra: tekst(inn.bra, 5000), vanskelig: tekst(inn.vanskelig, 5000), neste: tekst(inn.neste, 5000),
+      kompmal: tekst(inn.kompmal, 200), vurdering, media, verktoy: liste(inn.verktoy), materialer: liste(inn.materialer), verneutstyr: liste(inn.verneutstyr) };
+    if (status === 'ferdig') {
+      if (!data.gjort) feil(400, '«Hva gjorde jeg i dag?» må fylles ut.');
+      if (!data.vurdering) feil(400, 'Velg hvordan du synes det gikk (1–6).');
+    }
+    const json = JSON.stringify(data);
+    if (Buffer.byteLength(json) > MAKS_LOGG) feil(413, 'Loggen er for lang.');
+    return { dato, status, json };
+  }
+
+  /* ---------- ruter ---------- */
+  const ruter = [];
+  const rute = (metode, monster, fn, { apen = false } = {}) => {
+    const navn = []; const re = new RegExp('^' + monster.replace(/:(\w+)/g, (_, n) => { navn.push(n); return '([^/]+)'; }) + '$');
+    ruter.push({ metode, re, navn, fn, apen });
+  };
+
+  /* --- åpne ruter --- */
+  rute('GET', '/api/status', () => ({ ok: true, navn: 'VEKTRA-server', versjon: VERSJON }), { apen: true });
+
+  rute('POST', '/api/registrer', async ({ req }) => {
+    const ip = klientIp(req);
+    if (registrerGrense.sperret(ip)) feil(429, 'For mange registreringer. Prøv igjen senere.');
+    const b = await lesJson(req);
+    const navn = tekst(b.navn, 60), epost = tekst(b.epost, 200).toLowerCase(), kode = tekst(b.klassekode, 20).toUpperCase().replace(/\s/g, '');
+    if (!navn) feil(400, 'Skriv fornavnet ditt.');
+    if (!epostOk(epost)) feil(400, 'Skriv en gyldig e-postadresse.');
+    const pf = A.passordFeil(b.passord); if (pf) feil(400, pf);
+    registrerGrense.registrer(ip);
+    const klasse = db.prepare('SELECT * FROM klasser WHERE kode = ? AND kode_aktiv = 1').get(kode);
+    if (!klasse) feil(400, 'Klassekoden er feil eller ikke i bruk lenger. Spør læreren din.');
+    if (db.prepare('SELECT 1 FROM brukere WHERE epost = ?').get(epost)) feil(409, 'Det finnes allerede en konto med denne e-postadressen.');
+    db.prepare(`INSERT INTO brukere (id, rolle, navn, epost, passord, klasse_id, status, opprettet) VALUES (?, 'elev', ?, ?, ?, ?, 'venter', ?)`)
+      .run(A.nyId(), navn, epost, A.hashPassord(b.passord), klasse.id, A.naa());
+    return { ok: true, melding: `Kontoen er laget for ${klasse.navn}. Læreren må godkjenne den før du kan logge inn.` };
+  }, { apen: true });
+
+  rute('POST', '/api/logginn', async ({ req, res }) => {
+    const b = await lesJson(req);
+    const epost = tekst(b.epost, 200).toLowerCase();
+    const nokkel = `${klientIp(req)}|${epost}`;
+    if (loggInnGrense.sperret(nokkel)) feil(429, 'For mange forsøk. Vent et kvarter og prøv igjen.');
+    const bruker = db.prepare('SELECT * FROM brukere WHERE epost = ?').get(epost);
+    const riktig = A.sjekkPassord(String(b.passord || ''), bruker ? bruker.passord : A.DUMMY);
+    if (!bruker || !riktig) { loggInnGrense.registrer(nokkel); feil(401, 'Feil e-post eller passord.'); }
+    if (bruker.status === 'venter') feil(403, 'Kontoen venter på godkjenning fra læreren.');
+    if (bruker.status === 'stengt') feil(403, 'Kontoen er stengt. Snakk med læreren.');
+    loggInnGrense.nullstill(nokkel);
+    const okt = A.lagOkt(db, bruker.id);
+    settCookie(req, res, okt.token, okt.utloper);
+    return { ok: true, bruker: brukerUt(bruker) };
+  }, { apen: true });
+
+  rute('POST', '/api/loggut', ({ req, res }) => {
+    A.slettOkt(db, lesCookie(req, 'vektra'));
+    settCookie(req, res, '', null);
+    return { ok: true };
+  }, { apen: true });
+
+  /* --- egen konto --- */
+  rute('GET', '/api/meg', ({ meg }) => {
+    const b = db.prepare('SELECT * FROM brukere WHERE id = ?').get(meg.id);
+    const k = b.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').get(b.klasse_id) : null;
+    return { bruker: brukerUt(b), klasse: k };
+  });
+
+  rute('POST', '/api/meg/passord', async ({ req, res, meg }) => {
+    const b = await lesJson(req);
+    const rad = db.prepare('SELECT passord FROM brukere WHERE id = ?').get(meg.id);
+    if (!A.sjekkPassord(String(b.gammelt || ''), rad.passord)) feil(400, 'Det nåværende passordet er feil.');
+    const pf = A.passordFeil(b.nytt); if (pf) feil(400, pf);
+    if (b.nytt === b.gammelt) feil(400, 'Velg et nytt passord som er forskjellig fra det gamle.');
+    db.prepare('UPDATE brukere SET passord = ?, bytt_passord = 0 WHERE id = ?').run(A.hashPassord(b.nytt), meg.id);
+    A.slettAlleOkter(db, meg.id);                       // logg ut overalt, og inn på nytt her
+    const okt = A.lagOkt(db, meg.id);
+    settCookie(req, res, okt.token, okt.utloper);
+    return { ok: true };
+  });
+
+  /* --- klasser (lærer) --- */
+  rute('GET', '/api/klasser', ({ meg }) => {
+    if (erLaerer(meg)) {
+      return db.prepare(`SELECT k.*, (SELECT COUNT(*) FROM brukere b WHERE b.klasse_id = k.id AND b.status = 'aktiv') AS aktive,
+        (SELECT COUNT(*) FROM brukere b WHERE b.klasse_id = k.id AND b.status = 'venter') AS venter FROM klasser k ORDER BY k.navn`).all()
+        .map(k => ({ ...klasseUt(k), aktive: k.aktive, venter: k.venter }));
+    }
+    const k = meg.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').get(meg.klasse_id) : null;
+    return k ? [{ id: k.id, navn: k.navn }] : [];
+  });
+
+  rute('POST', '/api/klasser', async ({ req, meg }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    const navn = tekst(b.navn, 60); if (!navn) feil(400, 'Klassen må ha et navn.');
+    let kode; do kode = A.nyKlassekode(); while (db.prepare('SELECT 1 FROM klasser WHERE kode = ?').get(kode));
+    const id = A.nyId();
+    db.prepare('INSERT INTO klasser (id, navn, skolear, kode, kode_aktiv, opprettet) VALUES (?, ?, ?, ?, 1, ?)').run(id, navn, tekst(b.skolear, 20), kode, A.naa());
+    return klasseUt(db.prepare('SELECT * FROM klasser WHERE id = ?').get(id));
+  });
+
+  rute('PATCH', '/api/klasser/:id', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const k = db.prepare('SELECT * FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
+    const b = await lesJson(req);
+    const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Klassen må ha et navn.') : k.navn;
+    const skolear = b.skolear !== undefined ? tekst(b.skolear, 20) : k.skolear;
+    const aktiv = b.kodeAktiv !== undefined ? (b.kodeAktiv ? 1 : 0) : k.kode_aktiv;
+    db.prepare('UPDATE klasser SET navn = ?, skolear = ?, kode_aktiv = ? WHERE id = ?').run(navn, skolear, aktiv, k.id);
+    return klasseUt(db.prepare('SELECT * FROM klasser WHERE id = ?').get(k.id));
+  });
+
+  rute('POST', '/api/klasser/:id/ny-kode', ({ meg, p }) => {
+    krevLaerer(meg);
+    db.prepare('SELECT 1 FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
+    let kode; do kode = A.nyKlassekode(); while (db.prepare('SELECT 1 FROM klasser WHERE kode = ?').get(kode));
+    db.prepare('UPDATE klasser SET kode = ?, kode_aktiv = 1 WHERE id = ?').run(kode, p.id);
+    return klasseUt(db.prepare('SELECT * FROM klasser WHERE id = ?').get(p.id));
+  });
+
+  /* --- elever (lærer) --- */
+  rute('GET', '/api/elever', ({ meg, url }) => {
+    krevLaerer(meg);
+    const klasse = url.searchParams.get('klasse'), status = url.searchParams.get('status');
+    let sql = "SELECT * FROM brukere WHERE rolle = 'elev'"; const arg = [];
+    if (klasse) { sql += ' AND klasse_id = ?'; arg.push(klasse); }
+    if (status) { sql += ' AND status = ?'; arg.push(status); }
+    return db.prepare(sql + ' ORDER BY navn COLLATE NOCASE').all(...arg).map(brukerUt);
+  });
+
+  const hentElev = (id) => db.prepare("SELECT * FROM brukere WHERE id = ? AND rolle = 'elev'").get(id) || feil(404, 'Fant ikke eleven.');
+
+  rute('POST', '/api/elever/:id/godkjenn', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const e = hentElev(p.id);
+    const b = await lesJson(req);
+    const klasseId = b.klasseId ? (db.prepare('SELECT id FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.')).id : e.klasse_id;
+    const navn = b.navn !== undefined ? tekst(b.navn, 60) || e.navn : e.navn;
+    db.prepare("UPDATE brukere SET status = 'aktiv', klasse_id = ?, navn = ?, godkjent_av = ?, godkjent = ? WHERE id = ?").run(klasseId, navn, meg.id, A.naa(), e.id);
+    return brukerUt(hentElev(e.id));
+  });
+
+  rute('POST', '/api/elever/:id/avvis', ({ meg, p }) => {
+    krevLaerer(meg);
+    const e = hentElev(p.id);
+    if (e.status !== 'venter') feil(400, 'Bare kontoer som venter på godkjenning kan avvises. Bruk «Steng» for andre.');
+    db.prepare('DELETE FROM brukere WHERE id = ?').run(e.id);
+    return { ok: true };
+  });
+
+  rute('PATCH', '/api/elever/:id', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const e = hentElev(p.id);
+    const b = await lesJson(req);
+    const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Eleven må ha et navn.') : e.navn;
+    const klasseId = b.klasseId !== undefined ? (db.prepare('SELECT id FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.')).id : e.klasse_id;
+    let status = e.status;
+    if (b.status !== undefined) {
+      if (!['aktiv', 'stengt'].includes(b.status)) feil(400, 'Ugyldig status.');
+      if (e.status === 'venter') feil(400, 'Godkjenn eller avvis kontoen først.');
+      status = b.status;
+    }
+    db.prepare('UPDATE brukere SET navn = ?, klasse_id = ?, status = ? WHERE id = ?').run(navn, klasseId, status, e.id);
+    if (status === 'stengt') A.slettAlleOkter(db, e.id);
+    return brukerUt(hentElev(e.id));
+  });
+
+  rute('POST', '/api/elever/:id/nullstill-passord', ({ meg, p }) => {
+    krevLaerer(meg);
+    const e = hentElev(p.id);
+    const nytt = A.midlertidigPassord();
+    db.prepare('UPDATE brukere SET passord = ?, bytt_passord = 1 WHERE id = ?').run(A.hashPassord(nytt), e.id);
+    A.slettAlleOkter(db, e.id);
+    return { ok: true, midlertidigPassord: nytt, melding: 'Gi eleven dette passordet. Eleven må velge et nytt ved neste innlogging.' };
+  });
+
+  /* --- lærere (admin) --- */
+  rute('GET', '/api/laerere', ({ meg }) => {
+    krevAdmin(meg);
+    return db.prepare("SELECT * FROM brukere WHERE rolle IN ('admin','laerer') ORDER BY navn COLLATE NOCASE").all().map(brukerUt);
+  });
+
+  rute('POST', '/api/laerere', async ({ req, meg }) => {
+    krevAdmin(meg);
+    const b = await lesJson(req);
+    const navn = tekst(b.navn, 60), epost = tekst(b.epost, 200).toLowerCase();
+    if (!navn) feil(400, 'Skriv navnet til læreren.');
+    if (!epostOk(epost)) feil(400, 'Skriv en gyldig e-postadresse.');
+    if (db.prepare('SELECT 1 FROM brukere WHERE epost = ?').get(epost)) feil(409, 'Det finnes allerede en konto med denne e-postadressen.');
+    const passord = A.midlertidigPassord();
+    const id = A.nyId();
+    db.prepare("INSERT INTO brukere (id, rolle, navn, epost, passord, status, bytt_passord, opprettet) VALUES (?, 'laerer', ?, ?, ?, 'aktiv', 1, ?)")
+      .run(id, navn, epost, A.hashPassord(passord), A.naa());
+    return { bruker: brukerUt(db.prepare('SELECT * FROM brukere WHERE id = ?').get(id)), midlertidigPassord: passord };
+  });
+
+  rute('PATCH', '/api/laerere/:id', async ({ req, meg, p }) => {
+    krevAdmin(meg);
+    const l = db.prepare("SELECT * FROM brukere WHERE id = ? AND rolle = 'laerer'").get(p.id) || feil(404, 'Fant ikke læreren.');
+    const b = await lesJson(req);
+    const navn = b.navn !== undefined ? tekst(b.navn, 60) || l.navn : l.navn;
+    const status = b.status === 'stengt' || b.status === 'aktiv' ? b.status : l.status;
+    db.prepare('UPDATE brukere SET navn = ?, status = ? WHERE id = ?').run(navn, status, l.id);
+    if (status === 'stengt') A.slettAlleOkter(db, l.id);
+    return brukerUt(db.prepare('SELECT * FROM brukere WHERE id = ?').get(l.id));
+  });
+
+  /* --- loggbok --- */
+  // Elev: egne logger. Lærer: bare leverte logger, for én elev eller én klasse.
+  rute('GET', '/api/logger', ({ meg, url }) => {
+    if (meg.rolle === 'elev') {
+      return db.prepare('SELECT * FROM logger WHERE elev_id = ? ORDER BY dato DESC, opprettet DESC').all(meg.id).map(l => loggUt(l));
+    }
+    krevLaerer(meg);
+    const elev = url.searchParams.get('elev'), klasse = url.searchParams.get('klasse');
+    if (!elev && !klasse) feil(400, 'Velg elev eller klasse.');
+    let sql = `SELECT l.*, b.navn AS elev_navn FROM logger l JOIN brukere b ON b.id = l.elev_id WHERE l.levert IS NOT NULL`; const arg = [];
+    if (elev) { sql += ' AND l.elev_id = ?'; arg.push(elev); }
+    if (klasse) { sql += ' AND b.klasse_id = ?'; arg.push(klasse); }
+    return db.prepare(sql + ' ORDER BY l.dato DESC, l.opprettet DESC').all(...arg).map(l => loggUt(l, true));
+  });
+
+  // Lærerens oversikt: status per elev i en klasse
+  rute('GET', '/api/oversikt/:klasse', ({ meg, p }) => {
+    krevLaerer(meg);
+    return db.prepare(`SELECT b.id, b.navn, b.status,
+        COUNT(l.id) AS levert, MAX(l.dato) AS siste, ROUND(AVG(json_extract(l.data, '$.vurdering')), 1) AS snitt,
+        SUM(CASE WHEN l.id IS NOT NULL AND l.tilbakemelding IS NULL THEN 1 ELSE 0 END) AS utenTilbakemelding
+      FROM brukere b LEFT JOIN logger l ON l.elev_id = b.id AND l.levert IS NOT NULL
+      WHERE b.rolle = 'elev' AND b.klasse_id = ? AND b.status != 'venter'
+      GROUP BY b.id ORDER BY b.navn COLLATE NOCASE`).all(p.klasse);
+  });
+
+  rute('POST', '/api/logger', async ({ req, meg }) => {
+    krevElev(meg);
+    const r = rensLogg(await lesJson(req), meg.id);
+    const id = A.nyId(), t = A.naa();
+    db.prepare('INSERT INTO logger (id, elev_id, klasse_id, dato, status, data, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, meg.id, meg.klasse_id, r.dato, r.status, r.json, t, t);
+    return loggUt(db.prepare('SELECT * FROM logger WHERE id = ?').get(id));
+  });
+
+  const egenLogg = (meg, id) => {
+    const l = db.prepare('SELECT * FROM logger WHERE id = ?').get(id);
+    if (!l || l.elev_id !== meg.id) feil(404, 'Fant ikke loggen.');
+    return l;
+  };
+
+  rute('PUT', '/api/logger/:id', async ({ req, meg, p }) => {
+    krevElev(meg);
+    const l = egenLogg(meg, p.id);
+    if (l.levert) feil(409, 'Loggen er levert og kan ikke endres. Skriv en ny logg i stedet.');
+    const r = rensLogg(await lesJson(req), meg.id);
+    db.prepare('UPDATE logger SET dato = ?, status = ?, data = ?, endret = ? WHERE id = ?').run(r.dato, r.status, r.json, A.naa(), l.id);
+    ryddMedia(JSON.parse(l.data).media, r.json);
+    return loggUt(db.prepare('SELECT * FROM logger WHERE id = ?').get(l.id));
+  });
+
+  rute('DELETE', '/api/logger/:id', ({ meg, p }) => {
+    krevElev(meg);
+    const l = egenLogg(meg, p.id);
+    if (l.levert) feil(409, 'Loggen er levert og kan ikke slettes.');
+    db.prepare('DELETE FROM logger WHERE id = ?').run(l.id);
+    ryddMedia(JSON.parse(l.data).media, '{"media":[]}');
+    return { ok: true };
+  });
+
+  // Lever: alle ferdige logger som ikke er levert (eller bare de som er valgt)
+  rute('POST', '/api/logger/lever', async ({ req, meg }) => {
+    krevElev(meg);
+    const b = await lesJson(req);
+    const valgte = Array.isArray(b.ider) ? new Set(b.ider) : null;
+    const t = A.naa();
+    const n = transaksjon(db, () => {
+      const kandidater = db.prepare("SELECT id FROM logger WHERE elev_id = ? AND status = 'ferdig' AND levert IS NULL").all(meg.id)
+        .filter(l => !valgte || valgte.has(l.id));
+      const upd = db.prepare('UPDATE logger SET levert = ? WHERE id = ?');
+      kandidater.forEach(l => upd.run(t, l.id));
+      return kandidater.length;
+    });
+    return { ok: true, levert: n, melding: n ? `${n} ${n === 1 ? 'logg er levert' : 'logger er levert'} til læreren.` : 'Ingen ferdige logger å levere.' };
+  });
+
+  rute('PUT', '/api/logger/:id/tilbakemelding', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const l = db.prepare('SELECT * FROM logger WHERE id = ?').get(p.id);
+    if (!l || !l.levert) feil(404, 'Fant ikke loggen.');
+    const b = await lesJson(req);
+    const t = tekst(b.tekst, 3000);
+    const tb = t ? JSON.stringify({ tekst: t, av: meg.id, avNavn: meg.navn, dato: new Date().toISOString().slice(0, 10) }) : null;
+    db.prepare('UPDATE logger SET tilbakemelding = ? WHERE id = ?').run(tb, l.id);
+    return loggUt(db.prepare('SELECT l.*, b.navn AS elev_navn FROM logger l JOIN brukere b ON b.id = l.elev_id WHERE l.id = ?').get(l.id), true);
+  });
+
+  /* --- media --- */
+  function ryddMedia(gamle, nyJson) {
+    const nye = new Set((JSON.parse(nyJson).media || []).map(m => m.fil));
+    for (const m of gamle || []) if (!nye.has(m.fil)) {
+      const brukt = db.prepare("SELECT 1 FROM logger, json_each(logger.data, '$.media') j WHERE json_extract(j.value, '$.fil') = ?").get(m.fil);
+      if (!brukt) slettMedia(m.fil);
+    }
+  }
+  function slettMedia(fil) {
+    db.prepare('DELETE FROM media WHERE fil = ?').run(fil);
+    fs.rm(path.join(mediaMappe, path.basename(fil)), { force: true }, () => {});
+  }
+
+  rute('POST', '/api/media', ({ req, meg }) => new Promise((ok, nei) => {
+    if (meg.rolle !== 'elev') return nei(new Feil(403, 'Bare elever kan laste opp til loggboka.'));
+    const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const regel = MEDIA[mime];
+    if (!regel) return nei(new Feil(415, 'Filtypen er ikke støttet. Bruk JPG, PNG, WEBP, MP4, WEBM eller MOV.'));
+    const lengde = Number(req.headers['content-length'] || 0);
+    if (lengde > regel.maks) return nei(new Feil(413, regel.type === 'video' ? 'Videoen er for stor (maks 250 MB, omtrent 2 minutter).' : 'Bildet er for stort (maks 15 MB).'));
+    const fil = `${crypto.randomBytes(12).toString('base64url')}.${regel.ext}`;
+    const sti = path.join(mediaMappe, fil);
+    const ut = fs.createWriteStream(sti, { flags: 'wx' });
+    let str = 0, avbrutt = false;
+    const avbryt = (f) => { if (avbrutt) return; avbrutt = true; ut.destroy(); fs.rm(sti, { force: true }, () => {}); req.resume(); nei(f); };
+    req.on('data', b => { str += b.length; if (str > regel.maks) avbryt(new Feil(413, 'Filen er for stor.')); });
+    req.on('error', () => avbryt(new Feil(400, 'Opplastingen ble avbrutt.')));
+    req.pipe(ut);
+    ut.on('error', () => avbryt(new Feil(500, 'Kunne ikke lagre filen.')));
+    ut.on('finish', () => {
+      if (avbrutt) return;
+      if (!str) return avbryt(new Feil(400, 'Filen er tom.'));
+      db.prepare('INSERT INTO media (fil, eier_id, type, mime, bytes, opprettet) VALUES (?, ?, ?, ?, ?, ?)').run(fil, meg.id, regel.type, mime, str, A.naa());
+      ok({ fil, type: regel.type, bytes: str });
+    });
+  }));
+
+  // Eleven ser egne filer. Læreren ser filer som hører til en levert logg.
+  rute('GET', '/api/media/:fil', ({ meg, p, res, req }) => {
+    const m = db.prepare('SELECT * FROM media WHERE fil = ?').get(p.fil) || feil(404, 'Fant ikke filen.');
+    let lov = m.eier_id === meg.id;
+    if (!lov && erLaerer(meg)) {
+      lov = !!db.prepare("SELECT 1 FROM logger, json_each(logger.data, '$.media') j WHERE logger.levert IS NOT NULL AND json_extract(j.value, '$.fil') = ?").get(m.fil);
+    }
+    if (!lov) feil(404, 'Fant ikke filen.');
+    sendFil(req, res, path.join(mediaMappe, path.basename(m.fil)), m.mime, m.bytes);
+    return null;
+  });
+
+  // Støtter «Range», slik at video kan spoles i nettleseren
+  function sendFil(req, res, sti, mime, bytes) {
+    const hode = { 'Content-Type': mime, 'Cache-Control': 'private, max-age=86400', 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff' };
+    const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (r) {
+      let start = r[1] === '' ? bytes - Number(r[2]) : Number(r[1]);
+      let slutt = r[1] === '' || r[2] === '' ? bytes - 1 : Math.min(Number(r[2]), bytes - 1);
+      if (start < 0) start = 0;
+      if (start > slutt || start >= bytes) { res.writeHead(416, { 'Content-Range': `bytes */${bytes}` }); return res.end(); }
+      res.writeHead(206, { ...hode, 'Content-Range': `bytes ${start}-${slutt}/${bytes}`, 'Content-Length': slutt - start + 1 });
+      return fs.createReadStream(sti, { start, end: slutt }).pipe(res);
+    }
+    res.writeHead(200, { ...hode, 'Content-Length': bytes });
+    fs.createReadStream(sti).pipe(res);
+  }
+
+  /* ---------- forespørsler ---------- */
+  async function haandter(req, res) {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const url = new URL(req.url, 'http://vektra');
+    try {
+      if (!url.pathname.startsWith('/api/')) {
+        // nettleserversjonen kommer her i neste runde
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end(`VEKTRA-server ${VERSJON} kjører.`);
+      }
+      const r = ruter.find(x => x.metode === req.method && x.re.test(url.pathname));
+      if (!r) feil(404, 'Ukjent adresse.');
+      // beskyttelse mot forespørsler fra andre nettsider: alt som endrer noe må ha X-VEKTRA-hodet
+      if (req.method !== 'GET' && req.headers['x-vektra'] !== '1') feil(403, 'Mangler X-VEKTRA-hode.');
+      const treff = r.re.exec(url.pathname);
+      const p = Object.fromEntries(r.navn.map((n, i) => [n, decodeURIComponent(treff[i + 1])]));
+      let meg = null;
+      if (!r.apen) {
+        meg = A.finnOkt(db, lesCookie(req, 'vektra'));
+        if (!meg) feil(401, 'Du må logge inn.');
+        const tillattVedBytte = ['/api/meg', '/api/meg/passord'];
+        if (meg.bytt_passord && !tillattVedBytte.includes(url.pathname)) feil(403, 'Du må velge et nytt passord først.');
+      }
+      const svar = await r.fn({ req, res, url, p, meg });
+      if (svar !== null && !res.headersSent) send(res, 200, svar);
+    } catch (e) {
+      if (res.headersSent) return res.end();
+      if (e instanceof Feil) return send(res, e.kode, { feil: e.message });
+      console.error(new Date().toISOString(), req.method, url.pathname, e);
+      send(res, 500, { feil: 'Noe gikk galt på serveren.' });
+    }
+  }
+
+  /* ---------- sikkerhetskopi av databasen hver natt (de siste 14 beholdes) ---------- */
+  function sikkerhetskopi() {
+    const mappe = path.join(dataMappe, 'sikkerhetskopi');
+    fs.mkdirSync(mappe, { recursive: true });
+    const dag = new Date().toISOString().slice(0, 10);
+    const fil = path.join(mappe, `vektra-${dag}.db`);
+    if (!fs.existsSync(fil)) {
+      try { db.exec(`VACUUM INTO '${fil.replace(/'/g, "''")}'`); } catch (e) { console.error('Sikkerhetskopi feilet:', e.message); }
+    }
+    fs.readdirSync(mappe).filter(f => /^vektra-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().slice(0, -14).forEach(f => fs.rmSync(path.join(mappe, f), { force: true }));
+    A.ryddOkter(db);
+  }
+
+  const server = http.createServer((req, res) => { haandter(req, res); });
+  server.requestTimeout = 15 * 60000;               // store videoer på treg linje
+  return { server, db, sikkerhetskopi };
+}
+
+module.exports = { lagServer };
+
+if (require.main === module) {
+  const dataMappe = path.resolve(process.env.VEKTRA_DATA || path.join(__dirname, 'data'));
+  const port = Number(process.env.VEKTRA_PORT || 3000);
+  const host = process.env.VEKTRA_HOST || '127.0.0.1';
+  const { server, db, sikkerhetskopi } = lagServer({ dataMappe });
+  const antall = db.prepare("SELECT COUNT(*) AS n FROM brukere WHERE rolle = 'admin'").get().n;
+  if (!antall) console.log('Ingen administrator ennå. Lag en med:  node admin.js ny-admin "Navn" epost@skole.no');
+  sikkerhetskopi();
+  setInterval(sikkerhetskopi, 3600000).unref();
+  server.listen(port, host, () => console.log(`VEKTRA-server ${VERSJON} lytter på http://${host}:${port} (data: ${dataMappe})`));
+  const stopp = () => { server.close(); db.close(); process.exit(0); };
+  process.on('SIGTERM', stopp); process.on('SIGINT', stopp);
+}

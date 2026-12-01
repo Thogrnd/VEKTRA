@@ -1,0 +1,197 @@
+/* Tester for VEKTRA-serveren: innlogging, godkjenning, tilgangsregler og loggbok.
+   Kjør med:  npm test */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { lagServer } = require('../server');
+
+const dataMappe = fs.mkdtempSync(path.join(os.tmpdir(), 'vektra-test-'));
+let base, server, db;
+
+/* Liten klient som husker informasjonskapselen, som en nettleser */
+function klient() {
+  let cookie = '';
+  const kall = async (metode, sti, body, hoder = {}) => {
+    const h = { ...hoder };
+    if (cookie) h.cookie = cookie;
+    if (metode !== 'GET') h['x-vektra'] = h['x-vektra'] ?? '1';
+    let data = body;
+    if (body !== undefined && !(body instanceof Uint8Array)) { h['content-type'] = 'application/json'; data = JSON.stringify(body); }
+    const r = await fetch(base + sti, { method: metode, headers: h, body: data });
+    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0].endsWith('=') ? '' : sc.split(';')[0];
+    const type = r.headers.get('content-type') || '';
+    return { status: r.status, data: type.includes('json') ? await r.json() : await r.arrayBuffer(), hoder: r.headers };
+  };
+  return { kall, get: (s) => kall('GET', s), post: (s, b = {}) => kall('POST', s, b), put: (s, b) => kall('PUT', s, b),
+    patch: (s, b) => kall('PATCH', s, b), del: (s) => kall('DELETE', s) };
+}
+
+test.before(async () => {
+  ({ server, db } = lagServer({ dataMappe }));
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+test.after(() => { server.close(); db.close(); fs.rmSync(dataMappe, { recursive: true, force: true }); });
+
+const admin = klient(), elev1 = klient(), elev2 = klient(), fremmed = klient();
+let klasse, elev1Id, elev2Id, adminPassord;
+
+test('status er åpen, resten krever innlogging', async () => {
+  assert.equal((await fremmed.get('/api/status')).status, 200);
+  assert.equal((await fremmed.get('/api/meg')).status, 401);
+  assert.equal((await fremmed.get('/api/logger')).status, 401);
+});
+
+test('admin lages med admin.js og må bytte passord', async () => {
+  const ut = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, '..', 'admin.js'), 'ny-admin', 'Thomas', 'Thomas@Test.no'],
+    { env: { ...process.env, VEKTRA_DATA: dataMappe } }).toString();
+  adminPassord = /Midlertidig passord: (\S+)/.exec(ut)[1];
+  assert.equal((await admin.post('/api/logginn', { epost: 'thomas@test.no', passord: 'feil-passord' })).status, 401);
+  const r = await admin.post('/api/logginn', { epost: 'thomas@test.no', passord: adminPassord });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.bruker.byttPassord, true);
+  assert.equal((await admin.get('/api/klasser')).status, 403);         // sperret til passordet er byttet
+  assert.equal((await admin.post('/api/meg/passord', { gammelt: adminPassord, nytt: 'kort' })).status, 400);
+  assert.equal((await admin.post('/api/meg/passord', { gammelt: adminPassord, nytt: 'nytt-hemmelig-1' })).status, 200);
+  assert.equal((await admin.get('/api/klasser')).status, 200);
+});
+
+test('endringer uten X-VEKTRA-hode avvises', async () => {
+  const r = await admin.kall('POST', '/api/klasser', { navn: 'X' }, { 'x-vektra': '' });
+  assert.equal(r.status, 403);
+});
+
+test('lærer lager klasse med klassekode', async () => {
+  const r = await admin.post('/api/klasser', { navn: 'BA1A', skolear: '2026-27' });
+  assert.equal(r.status, 200);
+  assert.match(r.data.kode, /^[A-HJ-NP-Z2-9]{6}$/);
+  klasse = r.data;
+});
+
+test('elev registrerer seg, venter, og blir godkjent', async () => {
+  assert.equal((await elev1.post('/api/registrer', { navn: 'Testelev1', epost: 'e1@test.no', passord: 'passord-1', klassekode: 'FEIL00' })).status, 400);
+  const r = await elev1.post('/api/registrer', { navn: 'Testelev1', epost: 'e1@test.no', passord: 'passord-1', klassekode: klasse.kode.toLowerCase() });
+  assert.equal(r.status, 200);
+  assert.equal((await elev1.post('/api/registrer', { navn: 'Igjen', epost: 'E1@test.no', passord: 'passord-1', klassekode: klasse.kode })).status, 409);
+  const venter = await elev1.post('/api/logginn', { epost: 'e1@test.no', passord: 'passord-1' });
+  assert.equal(venter.status, 403);
+  assert.match(venter.data.feil, /venter/);
+  await elev2.post('/api/registrer', { navn: 'Testelev2', epost: 'e2@test.no', passord: 'passord-2', klassekode: klasse.kode });
+
+  const liste = await admin.get(`/api/elever?klasse=${klasse.id}&status=venter`);
+  assert.equal(liste.data.length, 2);
+  elev1Id = liste.data.find(e => e.navn === 'Testelev1').id;
+  elev2Id = liste.data.find(e => e.navn === 'Testelev2').id;
+  assert.equal((await admin.post(`/api/elever/${elev1Id}/godkjenn`)).data.status, 'aktiv');
+  assert.equal((await admin.post(`/api/elever/${elev2Id}/godkjenn`)).data.status, 'aktiv');
+  assert.equal((await elev1.post('/api/logginn', { epost: 'e1@test.no', passord: 'passord-1' })).status, 200);
+  assert.equal((await elev2.post('/api/logginn', { epost: 'e2@test.no', passord: 'passord-2' })).status, 200);
+});
+
+test('elev kommer ikke til lærersidene', async () => {
+  assert.equal((await elev1.get('/api/elever')).status, 403);
+  assert.equal((await elev1.post('/api/klasser', { navn: 'Hack' })).status, 403);
+  assert.equal((await elev1.post(`/api/elever/${elev2Id}/godkjenn`)).status, 403);
+  assert.equal((await elev1.get('/api/laerere')).status, 403);
+  assert.equal((await elev1.get(`/api/oversikt/${klasse.id}`)).status, 403);
+  const k = await elev1.get('/api/klasser');
+  assert.deepEqual(Object.keys(k.data[0]).sort(), ['id', 'navn']);        // eleven ser ikke klassekoden
+});
+
+let bilde, logg1;
+test('elev laster opp bilde og skriver logg', async () => {
+  const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+  assert.equal((await elev1.kall('POST', '/api/media', Uint8Array.from([1, 2]), { 'content-type': 'application/x-msdownload' })).status, 415);
+  const r = await elev1.kall('POST', '/api/media', png, { 'content-type': 'image/png' });
+  assert.equal(r.status, 200);
+  bilde = r.data.fil;
+
+  assert.equal((await elev1.post('/api/logger', { status: 'ferdig', gjort: '' })).status, 400);
+  const l = await elev1.post('/api/logger', { dato: '2026-12-01', status: 'ferdig', gjort: 'Satte opp stendere', vurdering: 5, timer: 3, media: [{ fil: bilde, type: 'bilde' }], ukjentFelt: 'fjernes' });
+  assert.equal(l.status, 200);
+  assert.equal(l.data.ukjentFelt, undefined);
+  logg1 = l.data;
+  await elev1.post('/api/logger', { dato: '2026-12-02', status: 'utkast', gjort: 'Halvferdig' });
+
+  // elev2 kan ikke bruke elev1 sitt bilde, og ser det ikke
+  assert.equal((await elev2.post('/api/logger', { status: 'utkast', media: [{ fil: bilde }] })).status, 400);
+  assert.equal((await elev2.get(`/api/media/${bilde}`)).status, 404);
+  assert.equal((await elev1.get(`/api/media/${bilde}`)).status, 200);
+});
+
+test('elevene ser bare egne logger', async () => {
+  assert.equal((await elev1.get('/api/logger')).data.length, 2);
+  assert.equal((await elev2.get('/api/logger')).data.length, 0);
+  assert.equal((await elev2.put(`/api/logger/${logg1.id}`, { status: 'utkast' })).status, 404);
+  assert.equal((await elev2.del(`/api/logger/${logg1.id}`)).status, 404);
+});
+
+test('læreren ser ingenting før eleven leverer', async () => {
+  assert.equal((await admin.get(`/api/logger?elev=${elev1Id}`)).data.length, 0);
+  assert.equal((await admin.get(`/api/media/${bilde}`)).status, 404);
+  assert.equal((await admin.put(`/api/logger/${logg1.id}/tilbakemelding`, { tekst: 'Bra' })).status, 404);
+});
+
+test('lever → læreren ser loggen → tilbakemelding går tilbake', async () => {
+  const lev = await elev1.post('/api/logger/lever');
+  assert.equal(lev.data.levert, 1);                                    // utkastet leveres ikke
+  const liste = await admin.get(`/api/logger?klasse=${klasse.id}`);
+  assert.equal(liste.data.length, 1);
+  assert.equal(liste.data[0].elevNavn, 'Testelev1');
+  assert.equal((await admin.get(`/api/media/${bilde}`)).status, 200);
+  const tb = await admin.put(`/api/logger/${logg1.id}/tilbakemelding`, { tekst: 'Fin jobb med stenderne.' });
+  assert.equal(tb.data.tilbakemelding.tekst, 'Fin jobb med stenderne.');
+  const egen = (await elev1.get('/api/logger')).data.find(l => l.id === logg1.id);
+  assert.equal(egen.tilbakemelding.tekst, 'Fin jobb med stenderne.');
+  assert.equal(egen.tilbakemelding.avNavn, 'Thomas');
+  // levert logg er låst for eleven
+  assert.equal((await elev1.put(`/api/logger/${logg1.id}`, { status: 'utkast' })).status, 409);
+  assert.equal((await elev1.del(`/api/logger/${logg1.id}`)).status, 409);
+  const ov = await admin.get(`/api/oversikt/${klasse.id}`);
+  const r1 = ov.data.find(r => r.navn === 'Testelev1');
+  assert.equal(r1.levert, 1); assert.equal(r1.snitt, 5); assert.equal(r1.utenTilbakemelding, 0);
+});
+
+test('video kan spoles (Range)', async () => {
+  const video = new Uint8Array(1000).fill(7);
+  const v = await elev1.kall('POST', '/api/media', video, { 'content-type': 'video/mp4' });
+  const r = await elev1.kall('GET', `/api/media/${v.data.fil}`, undefined, { range: 'bytes=100-199' });
+  assert.equal(r.status, 206);
+  assert.equal(r.data.byteLength, 100);
+});
+
+test('stengt elev og nullstilt passord', async () => {
+  const n = await admin.post(`/api/elever/${elev2Id}/nullstill-passord`);
+  assert.equal((await elev2.get('/api/logger')).status, 401);            // gamle økter er slettet
+  const inn = await elev2.post('/api/logginn', { epost: 'e2@test.no', passord: n.data.midlertidigPassord });
+  assert.equal(inn.data.bruker.byttPassord, true);
+  assert.equal((await elev2.get('/api/logger')).status, 403);
+  await admin.patch(`/api/elever/${elev2Id}`, { status: 'stengt' });
+  assert.equal((await elev2.get('/api/meg')).status, 401);
+  assert.equal((await elev2.post('/api/logginn', { epost: 'e2@test.no', passord: n.data.midlertidigPassord })).status, 403);
+});
+
+test('stengt klassekode kan ikke brukes', async () => {
+  await admin.patch(`/api/klasser/${klasse.id}`, { kodeAktiv: false });
+  assert.equal((await fremmed.post('/api/registrer', { navn: 'Ny', epost: 'ny@test.no', passord: 'passord-3', klassekode: klasse.kode })).status, 400);
+});
+
+test('lærer laget av admin, men lærer kan ikke lage lærere', async () => {
+  const l = await admin.post('/api/laerere', { navn: 'Kari', epost: 'kari@test.no' });
+  assert.equal(l.status, 200);
+  const kari = klient();
+  await kari.post('/api/logginn', { epost: 'kari@test.no', passord: l.data.midlertidigPassord });
+  await kari.post('/api/meg/passord', { gammelt: l.data.midlertidigPassord, nytt: 'karis-passord' });
+  assert.equal((await kari.get(`/api/logger?klasse=${klasse.id}`)).data.length, 1);
+  assert.equal((await kari.post('/api/laerere', { navn: 'X', epost: 'x@test.no' })).status, 403);
+});
+
+test('for mange feil passord gir sperre', async () => {
+  const k = klient();
+  for (let i = 0; i < 10; i++) await k.post('/api/logginn', { epost: 'e1@test.no', passord: 'feil' + i });
+  assert.equal((await k.post('/api/logginn', { epost: 'e1@test.no', passord: 'passord-1' })).status, 429);
+});
