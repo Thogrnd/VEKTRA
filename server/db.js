@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 1;
+const SKJEMA_VERSJON = 2;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -73,7 +73,34 @@ function apneDb(dataMappe) {
       opprettet TEXT NOT NULL
     );
   `);
-  db.prepare('INSERT OR IGNORE INTO meta (nokkel, verdi) VALUES (?, ?)').run('skjema', String(SKJEMA_VERSJON));
+  // --- versjon 2: utstillinger og lov til å bruke bilder/video ---
+  const kolonner = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map(k => k.name);
+  if (!kolonner('media').includes('utstilling')) {
+    db.exec(`ALTER TABLE media ADD COLUMN utstilling INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE media ADD COLUMN utstilling_av TEXT;
+      ALTER TABLE media ADD COLUMN utstilling_tid TEXT;`);
+  }
+  if (!kolonner('brukere').includes('utst_standard')) db.exec('ALTER TABLE brukere ADD COLUMN utst_standard INTEGER NOT NULL DEFAULT 0;');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS utstillinger (
+      id TEXT PRIMARY KEY,
+      tittel TEXT NOT NULL,
+      data TEXT NOT NULL,
+      av TEXT,
+      opprettet TEXT NOT NULL,
+      endret TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS utstilling_innhold (
+      utstilling_id TEXT NOT NULL REFERENCES utstillinger(id) ON DELETE CASCADE,
+      fil TEXT NOT NULL REFERENCES media(fil) ON DELETE CASCADE,
+      rekkefolge INTEGER NOT NULL,
+      tekst TEXT NOT NULL DEFAULT '',
+      fag TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (utstilling_id, fil)
+    );
+  `);
+  db.prepare('INSERT OR IGNORE INTO meta (nokkel, verdi) VALUES (?, ?)').run('testmodus_samtykke', '1');
+  db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }
 

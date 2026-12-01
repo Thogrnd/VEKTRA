@@ -226,3 +226,51 @@ test('oppdateringer: bare admin, og knappen legger en lapp til vakt-tjenesten', 
   assert.equal((await admin.get('/api/admin/oppdatering')).data.venter, true);
   assert.equal((await fremmed.get('/api/status')).data.bygg, 'aaaaaaa');
 });
+
+test('utstilling: lov per bilde, testmodus, ingen navn, og tilbaketrukket lov', async () => {
+  // elev1 har et levert bilde (bilde) uten lov ennå
+  const k = await admin.get(`/api/utstilling-kandidater?klasser=${klasse.id}`);
+  assert.equal(k.status, 200);
+  const rad = k.data.kandidater.find(x => x.fil === bilde);
+  assert.ok(rad, 'admin i testmodus ser bildet uten lov');
+  assert.equal(rad.tillatt, false);
+  assert.equal(JSON.stringify(k.data).includes('Testelev1'), false, 'ingen elevnavn');
+  // vanlig lærer ser ikke bilder uten lov, og kan ikke gi lov
+  const kari = klient();
+  await kari.post('/api/logginn', { epost: 'kari@test.no', passord: 'karis-passord' });
+  assert.equal((await kari.get(`/api/utstilling-kandidater?klasser=${klasse.id}`)).data.kandidater.length, 0);
+  assert.equal((await kari.post('/api/admin/samtykke', { filer: [bilde] })).status, 403);
+  // elev kommer ikke til utstillinger
+  assert.equal((await elev1.get('/api/utstillinger')).status, 403);
+  // admin lager utstilling, men bilde uten lov vises ikke i presentasjonen
+  const u = (await admin.post('/api/utstillinger', { tittel: 'Åpen dag' })).data;
+  assert.equal((await admin.put(`/api/utstillinger/${u.id}`, { innhold: [{ fil: bilde, tekst: 'Stendere', fag: 'Tømrerarbeid' }] })).status, 200);
+  assert.equal((await admin.get(`/api/utstillinger/${u.id}/vis`)).data.lysbilder.length, 0);
+  // admin gir lov i testmodus → vises, merket som lærerens hake hos eleven
+  assert.equal((await admin.post('/api/admin/samtykke', { filer: [bilde] })).data.antall, 1);
+  const vis = (await admin.get(`/api/utstillinger/${u.id}/vis`)).data;
+  assert.equal(vis.lysbilder.length, 1);
+  assert.equal(vis.lysbilder[0].tekst, 'Stendere');
+  assert.equal(JSON.stringify(vis).includes('Testelev1'), false);
+  const egen = (await elev1.get('/api/logger')).data.flatMap(l => l.media).find(m => m.fil === bilde);
+  assert.equal(egen.utstilling, true); assert.equal(egen.utstillingAvLaerer, true);
+  // eleven trekker lov (også etter levering) → borte fra presentasjonen med en gang
+  assert.equal((await elev1.put(`/api/media/${bilde}/utstilling`, { verdi: false })).status, 200);
+  assert.equal((await admin.get(`/api/utstillinger/${u.id}/vis`)).data.lysbilder.length, 0);
+  assert.equal((await elev2.put(`/api/media/${bilde}/utstilling`, { verdi: true })).status, 401);   // elev2 er stengt
+  // testmodus av → admin kan ikke gi lov, og ser bare bilder med lov
+  await admin.put('/api/admin/innstillinger', { testmodusSamtykke: false });
+  assert.equal((await admin.post('/api/admin/samtykke', { filer: [bilde] })).status, 403);
+  assert.equal((await admin.get(`/api/utstilling-kandidater?klasser=${klasse.id}`)).data.kandidater.length, 0);
+  // eleven gir lov selv
+  await elev1.put(`/api/media/${bilde}/utstilling`, { verdi: true });
+  const egen2 = (await elev1.get('/api/logger')).data.flatMap(l => l.media).find(m => m.fil === bilde);
+  assert.equal(egen2.utstillingAvLaerer, false);
+  assert.equal((await admin.get(`/api/utstillinger/${u.id}/vis`)).data.lysbilder.length, 1);
+  assert.equal((await kari.get(`/api/utstillinger/${u.id}/vis`)).data.lysbilder.length, 1);
+  // standardvalg for nye opplastinger
+  assert.equal((await elev1.kall('PATCH', '/api/meg', { utstStandard: true })).data.bruker.utstStandard, true);
+  const ny = await elev1.kall('POST', '/api/media', Uint8Array.from([137, 80, 78, 71]), { 'content-type': 'image/png' });
+  assert.equal(ny.data.utstilling, true);
+  assert.equal((await admin.del(`/api/utstillinger/${u.id}`)).status, 200);
+});

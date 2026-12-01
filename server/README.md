@@ -15,6 +15,8 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
   - Elev: registrering, Min loggbok (bilder, video, egenvurdering 1–6, kompetansemål), Lever og Min konto
   - Lærer: Lærerens oversikt med tilbakemelding, Klasser og elever (godkjenning og klassekoder) og Lærere (admin)
 
+- **Utstilling** (Lærer → Utstilling): bilder og videoer fra leverte logger, uten navn, samlet til en presentasjon i fullskjerm (forside, bilder, video, sluttside, automatisk avspilling). Bare det eleven har krysset av for («Kan brukes i utstilling»), vises. Testmodus under Admin → Innstillinger lar administratoren gi lov på vegne av elever, og det lagres hvem som gjorde det.
+
 **Ikke laget ennå:** Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS). Modulene flyttes over én og én.
 
 ## Installere på vektraserver

@@ -222,15 +222,17 @@ const SIDER = {
   loggbok: { navn: 'Min loggbok', vis: () => meg.rolle === 'elev', tegn: () => visMinLoggbok() },
   oversikt: { navn: 'Lærerens oversikt', vis: erLaerer, tegn: () => visOversikt() },
   klasser: { navn: 'Klasser og elever', vis: erLaerer, tegn: () => visKlasser() },
+  utstilling: { navn: 'Utstilling', vis: erLaerer, tegn: () => visUtstillinger() },
   laerere: { navn: 'Lærere', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
+  innstillinger: { navn: 'Innstillinger', vis: () => meg.rolle === 'admin', tegn: () => visInnstillinger() },
   oppdateringer: { navn: 'Oppdateringer', vis: () => meg.rolle === 'admin', tegn: () => visOppdateringer() },
   konto: { navn: 'Min konto', vis: () => true, tegn: () => visKonto() }
 };
 /* Moduler med undermenyer. Nye undermenyer legges til i «sider». Admin vises bare for administratoren. */
 const MODULER = [
-  { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser'] },
+  { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser', 'utstilling'] },
   { id: 'elevmappe', navn: 'Elevmappe', ikon: 'bok', sider: ['oversikt', 'loggbok'] },
-  { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'oppdateringer'] }
+  { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'innstillinger', 'oppdateringer'] }
 ];
 let lukkede = new Set();
 try { lukkede = new Set(JSON.parse(localStorage.getItem('vektra.lukkede') || '[]')); } catch {}
@@ -262,12 +264,24 @@ function visSide() { $('#innhold').innerHTML = '<div class="tom">Laster …</div
 $('#skjulmeny').onclick = () => $('#side').classList.toggle('smal');
 
 /* ============ Loggkort (felles for elev og lærer) ============ */
-function mediaHtml(l) {
+/* Avkrysning: lov til å bruke bildet/videoen i utstilling (uten navn). Kan endres også etter levering. */
+const lovHtml = (m) => `<label class="w-lov"><input type="checkbox" data-lovfil="${esc(m.fil)}" ${m.utstilling ? 'checked' : ''}>
+  <span>Kan brukes i utstilling (uten navn)${m.utstilling && m.utstillingAvLaerer ? '<br><i>Krysset av av læreren</i>' : ''}</span></label>`;
+async function settLov(fil, verdi, boks) {
+  const r = await prov(() => put(`/media/${encodeURIComponent(fil)}/utstilling`, { verdi }));
+  if (!r) { if (boks) boks.checked = !verdi; return false; }
+  toast(verdi ? 'Bildet kan brukes i utstilling. Navnet ditt vises ikke.' : 'Bildet brukes ikke i utstilling.');
+  return true;
+}
+function kobleLov(rot = document, etter) {
+  $$('[data-lovfil]', rot).forEach(b => b.onchange = async () => { if (await settLov(b.dataset.lovfil, b.checked, b) && etter) etter(b.dataset.lovfil, b.checked); });
+}
+function mediaHtml(l, { lov = false } = {}) {
   if (!l.media?.length) return '';
   return `<div class="lg-galleri">${l.media.map(m => `<div class="lg-mediaboks"><div class="lg-media">${m.type === 'video'
     ? `<video src="${mediaUrl(m.fil)}" controls preload="metadata" playsinline></video>`
     : `<a href="${mediaUrl(m.fil)}" target="_blank" rel="noopener"><img src="${mediaUrl(m.fil)}" alt="${esc(m.navn || 'Bilde')}" loading="lazy"></a>`}</div>
-    ${m.navn ? `<div class="smaa" style="margin-top:4px">${esc(m.navn)}</div>` : ''}</div>`).join('')}</div>`;
+    ${m.navn ? `<div class="smaa" style="margin-top:4px">${esc(m.navn)}</div>` : ''}${lov ? lovHtml(m) : m.utstilling ? `<div style="margin-top:4px">${st('Kan brukes i utstilling', 'ny')}</div>` : ''}</div>`).join('')}</div>`;
 }
 function loggKort(l, { laerer = false } = {}) {
   const status = l.status === 'utkast' ? st('Utkast', 'pa') : l.levert ? (l.tilbakemelding ? st('Tilbakemelding', 'ny') : st('Levert', 'ok')) : st('Ikke levert', 'gul');
@@ -279,7 +293,7 @@ function loggKort(l, { laerer = false } = {}) {
       <div class="smaa">${[l.okt, l.timer !== '' && l.timer != null ? `${tall(+l.timer)} timer` : '', l.levert ? `levert ${visDato(l.levert)}` : ''].filter(Boolean).map(esc).join(' · ')}</div></div>
       <div class="lg-kortHoyre">${status}${vurd}${!laerer && !l.levert ? `<button class="btn sek liten" data-rediger="${l.id}">Rediger</button>` : ''}</div></div>
     ${l.gjort ? `<div class="lg-gjort">${esc(l.gjort)}</div>` : ''}
-    ${mediaHtml(l)}
+    ${mediaHtml(l, { lov: !laerer })}
     ${refl ? `<div style="margin-top:10px">${refl}</div>` : ''}
     ${l.kompmal ? `<div class="smaa" style="margin-top:8px">Kompetansemål: ${esc(storForbokstav(l.kompmal))}</div>` : ''}
     ${laerer ? `<div class="lg-tilbake rediger"><div class="smaa">Tilbakemelding til eleven${l.tilbakemelding?.dato ? ` · sist endret ${visDato(l.tilbakemelding.dato)}` : ''}</div>
@@ -315,6 +329,7 @@ async function visMinLoggbok() {
     if (r) { toast(r.melding); visMinLoggbok(); }
   };
   $$('[data-rediger]').forEach(b => b.onclick = async () => { if (await loggSkjema(logger.find(l => l.id === b.dataset.rediger))) visMinLoggbok(); });
+  kobleLov($('#innhold'), (fil, verdi) => logger.forEach(l => l.media?.forEach(m => { if (m.fil === fil) { m.utstilling = verdi; m.utstillingAvLaerer = false; } })));
 }
 
 function loggSkjema(logg) {
@@ -369,7 +384,8 @@ function loggSkjema(logg) {
       $('#lg-media', m.el).innerHTML = v.media.map((x, i) => `<div class="lg-mediaboks"><div class="lg-media">${x.type === 'video'
         ? `<video src="${mediaUrl(x.fil)}" preload="metadata" muted playsinline></video><span class="lg-spill">▶</span>`
         : `<img src="${mediaUrl(x.fil)}" alt="">`}<button type="button" class="lg-fjern" data-i="${i}" title="Fjern">×</button></div>
-        <input type="text" class="lg-mtekst" data-t="${i}" placeholder="Kort tekst (valgfritt)" value="${esc(x.navn || '')}" maxlength="200"></div>`).join('');
+        <input type="text" class="lg-mtekst" data-t="${i}" placeholder="Kort tekst (valgfritt)" value="${esc(x.navn || '')}" maxlength="200">${lovHtml(x)}</div>`).join('');
+      kobleLov($('#lg-media', m.el), (fil, verdi) => { const x = v.media.find(y => y.fil === fil); if (x) { x.utstilling = verdi; x.utstillingAvLaerer = false; } });
       $$('#lg-media [data-i]', m.el).forEach(b => b.onclick = () => { v.media.splice(+b.dataset.i, 1); tegnMedia(); });
       $$('#lg-media [data-t]', m.el).forEach(t => t.oninput = () => { v.media[+t.dataset.t].navn = t.value; });
     };
@@ -395,7 +411,7 @@ function loggSkjema(logg) {
         $('#lg-last', m.el).appendChild(boks);
         try {
           const r = await lastOpp(fil, p => { boks.querySelector('progress').value = p; });
-          v.media.push({ fil: r.fil, type: r.type, navn: '' }); tegnMedia();
+          v.media.push({ fil: r.fil, type: r.type, navn: '', utstilling: !!r.utstilling }); tegnMedia();
         } catch (e) { feil.textContent = `${fil.name}: ${e.message}`; }
         boks.remove(); laster--;
       }
@@ -649,9 +665,17 @@ function visKonto() {
       <tr><td>Rolle</td><td><b>${meg.rolle === 'elev' ? 'Elev' : meg.rolle === 'admin' ? 'Lærer · administrator' : 'Lærer'}</b></td></tr>
       ${minKlasse ? `<tr><td>Klasse</td><td><b>${esc(minKlasse.navn)}</b></td></tr>` : ''}</tbody></table>
       <div class="w-knapper" style="margin-top:14px;justify-content:flex-start"><button class="btn sek" id="byttpw">Bytt passord</button><button class="btn sek" id="ut2">Logg ut</button></div>`, 's6') +
+    (meg.rolle === 'elev' ? kort('Utstilling', `<label class="w-lov" style="font-size:13px"><input type="checkbox" id="utststd" ${meg.utstStandard ? 'checked' : ''}>
+      <span>Kryss av «Kan brukes i utstilling» av seg selv på nye bilder og videoer</span></label>
+      <p class="smaa" style="line-height:1.6;margin:10px 0 0">Læreren kan vise bilder og videoer fra loggen din i en utstilling, for eksempel på åpen dag. Navnet ditt vises aldri. Du kan alltid ta bort haken på et bilde i loggboka.</p>`, 's6') : '') +
     kort('Om VEKTRA på nett', `<p class="smaa" style="line-height:1.6">Alt du lagrer her, lagres på VEKTRA-serveren. Du trenger ikke installere noe, og du kan bruke PC, Mac, Chromebook, nettbrett eller mobil.${meg.rolle === 'elev' ? ' Glemt passordet? Spør læreren om et nytt.' : ''}</p>`, 's6') + `</div>`;
   $('#byttpw').onclick = () => visByttPassord(false);
   $('#ut2').onclick = loggUt;
+  const std = $('#utststd');
+  if (std) std.onchange = async () => {
+    const r = await prov(() => patch('/meg', { utstStandard: std.checked }));
+    if (r) { meg = r.bruker; toast(std.checked ? 'Nye bilder krysses av for utstilling.' : 'Nye bilder krysses ikke av.'); } else std.checked = !std.checked;
+  };
 }
 
 /* ============ Start ============ */

@@ -90,14 +90,20 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const krevElev = (b) => { if (!b || b.rolle !== 'elev') feil(403, 'Bare for elever.'); };
 
   const brukerUt = (b) => ({ id: b.id, rolle: b.rolle, navn: b.navn, epost: b.epost, klasseId: b.klasse_id || null,
-    status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet });
+    status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet, utstStandard: !!b.utst_standard });
   const klasseUt = (k) => ({ id: k.id, navn: k.navn, skolear: k.skolear, kode: k.kode, kodeAktiv: !!k.kode_aktiv, opprettet: k.opprettet });
   const loggUt = (l, medElev) => {
     const ut = { ...JSON.parse(l.data), id: l.id, dato: l.dato, status: l.status, levert: l.levert, opprettet: l.opprettet, endret: l.endret,
       tilbakemelding: l.tilbakemelding ? JSON.parse(l.tilbakemelding) : null, elev: l.elev_id, klasseId: l.klasse_id };
     if (medElev) ut.elevNavn = l.elev_navn;
+    // lov til utstilling hører til selve bildet/videoen (kan endres også etter at loggen er levert)
+    ut.media = (ut.media || []).map(m => {
+      const r = db.prepare('SELECT utstilling, utstilling_av, eier_id FROM media WHERE fil = ?').get(m.fil);
+      return { ...m, utstilling: !!r?.utstilling, utstillingAvLaerer: !!(r?.utstilling && r.utstilling_av && r.utstilling_av !== r.eier_id) };
+    });
     return ut;
   };
+  const testmodus = () => db.prepare("SELECT verdi FROM meta WHERE nokkel = 'testmodus_samtykke'").get()?.verdi === '1';
 
   /* Rens en logg fra klienten: bare kjente felt, riktige typer */
   function rensLogg(inn, elevId) {
@@ -160,6 +166,130 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   });
   async function hentGithub(sha) { return github(sha); }
 
+  rute('GET', '/api/admin/innstillinger', ({ meg }) => { krevAdmin(meg); return { testmodusSamtykke: testmodus() }; });
+  rute('PUT', '/api/admin/innstillinger', async ({ req, meg }) => {
+    krevAdmin(meg);
+    const b = await lesJson(req);
+    if (b.testmodusSamtykke !== undefined) db.prepare("UPDATE meta SET verdi = ? WHERE nokkel = 'testmodus_samtykke'").run(b.testmodusSamtykke ? '1' : '0');
+    return { testmodusSamtykke: testmodus() };
+  });
+  // Testmodus: administratoren kan krysse av for eleven. Lagres med hvem som gjorde det.
+  rute('POST', '/api/admin/samtykke', async ({ req, meg }) => {
+    krevAdmin(meg);
+    if (!testmodus()) feil(403, 'Testmodus er slått av. Bare eleven kan gi lov.');
+    const b = await lesJson(req);
+    const filer = Array.isArray(b.filer) ? b.filer.slice(0, 500).map(f => tekst(f, 80)) : [];
+    const upd = db.prepare("UPDATE media SET utstilling = 1, utstilling_av = ?, utstilling_tid = ? WHERE fil = ? AND utstilling = 0 AND eier_id IN (SELECT id FROM brukere WHERE rolle = 'elev')");
+    const n = transaksjon(db, () => filer.reduce((sum, f) => sum + upd.run(meg.id, A.naa(), f).changes, 0));
+    return { ok: true, antall: n };
+  });
+
+  /* --- utstillinger (lærer) --- */
+  // Ingen elevnavn går ut herfra – bare bildet/videoen, teksten og datoen.
+  const STD_UTSTILLING = () => ({
+    hjorne: { linje1: 'Vg1 bygg- og anleggsteknikk', linje2: 'Malakoff videregående skole' },
+    forside: { liten: 'Se hva vi får til', overskrift: 'Fra tegning', overskrift2: 'til ferdig bygg', tekst: 'Arbeid fra elevene i Vg1 bygg- og anleggsteknikk.',
+      tall: [{ tall: '', tekst: 'bilder og videoer', auto: 'antall' }, { tall: '', tekst: '' }, { tall: '', tekst: '' }] },
+    slutt: { liten: 'Vil du være med?', overskrift: 'Bygg- og anleggsteknikk', tekst: 'Malakoff videregående skole · Søk Vg1 innen 1. mars', lenke: 'vilbli.no' },
+    sekunder: 8, gjenta: true, lyd: false, klasser: [], fra: '', til: ''
+  });
+  const rensTekst = (o, maks = 200) => typeof o === 'string' ? o.slice(0, maks) : '';
+  function rensUtstillingData(d) {
+    const s = STD_UTSTILLING(); d = d && typeof d === 'object' ? d : {};
+    const del = (nav, felt, maks) => Object.fromEntries(felt.map(f => [f, d[nav]?.[f] !== undefined ? rensTekst(d[nav][f], maks) : s[nav][f]]));
+    return {
+      hjorne: del('hjorne', ['linje1', 'linje2'], 80),
+      forside: { ...del('forside', ['liten', 'overskrift', 'overskrift2', 'tekst'], 300),
+        tall: (Array.isArray(d.forside?.tall) ? d.forside.tall : s.forside.tall).slice(0, 3).map(t => ({ tall: rensTekst(t?.tall, 12), tekst: rensTekst(t?.tekst, 40), auto: t?.auto === 'antall' ? 'antall' : undefined })) },
+      slutt: del('slutt', ['liten', 'overskrift', 'tekst', 'lenke'], 300),
+      sekunder: Math.max(3, Math.min(60, Number(d.sekunder) || s.sekunder)),
+      gjenta: d.gjenta !== undefined ? !!d.gjenta : s.gjenta,
+      lyd: !!d.lyd,
+      klasser: Array.isArray(d.klasser) ? d.klasser.slice(0, 20).map(k => rensTekst(k, 40)) : [],
+      fra: /^\d{4}-\d{2}-\d{2}$/.test(d.fra) ? d.fra : '', til: /^\d{4}-\d{2}-\d{2}$/.test(d.til) ? d.til : ''
+    };
+  }
+  const utstillingUt = (u) => ({ id: u.id, tittel: u.tittel, data: rensUtstillingData(JSON.parse(u.data)), opprettet: u.opprettet, endret: u.endret });
+  const hentUtstilling = (id) => db.prepare('SELECT * FROM utstillinger WHERE id = ?').get(id) || feil(404, 'Fant ikke utstillingen.');
+  // alle bilder/videoer fra leverte logger, én rad per fil (første logg den står i)
+  const MEDIA_FRA_LOGGER = `SELECT json_extract(j.value, '$.fil') AS fil, json_extract(j.value, '$.navn') AS tekst, MIN(l.dato) AS dato, md.type,
+      md.utstilling, md.utstilling_av, md.eier_id, b.klasse_id
+    FROM logger l JOIN brukere b ON b.id = l.elev_id, json_each(l.data, '$.media') j
+    JOIN media md ON md.fil = json_extract(j.value, '$.fil')
+    WHERE l.levert IS NOT NULL`;
+  const kandidatUt = (r) => ({ fil: r.fil, type: r.type, tekst: r.tekst || '', dato: r.dato, tillatt: !!r.utstilling, avLaerer: !!(r.utstilling && r.utstilling_av !== r.eier_id) });
+
+  rute('GET', '/api/utstillinger', ({ meg }) => {
+    krevLaerer(meg);
+    return db.prepare(`SELECT u.*, (SELECT COUNT(*) FROM utstilling_innhold i JOIN media m ON m.fil = i.fil WHERE i.utstilling_id = u.id AND m.utstilling = 1) AS antall
+      FROM utstillinger u ORDER BY u.endret DESC`).all().map(u => ({ ...utstillingUt(u), antall: u.antall }));
+  });
+  rute('POST', '/api/utstillinger', async ({ req, meg }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    const tittel = tekst(b.tittel, 100) || feil(400, 'Gi utstillingen et navn.');
+    const id = A.nyId(), t = A.naa();
+    db.prepare('INSERT INTO utstillinger (id, tittel, data, av, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?)').run(id, tittel, JSON.stringify(STD_UTSTILLING()), meg.id, t, t);
+    return utstillingUt(hentUtstilling(id));
+  });
+  rute('GET', '/api/utstillinger/:id', ({ meg, p }) => {
+    krevLaerer(meg);
+    const u = hentUtstilling(p.id);
+    const innhold = db.prepare(`SELECT i.fil, i.tekst, i.fag, i.rekkefolge, m.type, m.utstilling, m.utstilling_av, m.eier_id,
+        (SELECT MIN(l.dato) FROM logger l, json_each(l.data, '$.media') j WHERE json_extract(j.value, '$.fil') = i.fil) AS dato
+      FROM utstilling_innhold i JOIN media m ON m.fil = i.fil WHERE i.utstilling_id = ? ORDER BY i.rekkefolge`).all(u.id)
+      .map(r => ({ fil: r.fil, type: r.type, tekst: r.tekst, fag: r.fag, dato: r.dato, tillatt: !!r.utstilling, avLaerer: !!(r.utstilling && r.utstilling_av !== r.eier_id) }));
+    return { ...utstillingUt(u), innhold };
+  });
+  rute('PUT', '/api/utstillinger/:id', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const u = hentUtstilling(p.id);
+    const b = await lesJson(req);
+    const tittel = b.tittel !== undefined ? tekst(b.tittel, 100) || feil(400, 'Gi utstillingen et navn.') : u.tittel;
+    const data = rensUtstillingData(b.data !== undefined ? b.data : JSON.parse(u.data));
+    transaksjon(db, () => {
+      db.prepare('UPDATE utstillinger SET tittel = ?, data = ?, endret = ? WHERE id = ?').run(tittel, JSON.stringify(data), A.naa(), u.id);
+      if (Array.isArray(b.innhold)) {
+        db.prepare('DELETE FROM utstilling_innhold WHERE utstilling_id = ?').run(u.id);
+        const finnes = db.prepare(`SELECT 1 FROM media m WHERE m.fil = ? AND m.eier_id IN (SELECT id FROM brukere WHERE rolle = 'elev')
+          AND EXISTS (SELECT 1 FROM logger l, json_each(l.data, '$.media') j WHERE l.levert IS NOT NULL AND json_extract(j.value, '$.fil') = m.fil)`);
+        const inn = db.prepare('INSERT OR IGNORE INTO utstilling_innhold (utstilling_id, fil, rekkefolge, tekst, fag) VALUES (?, ?, ?, ?, ?)');
+        b.innhold.slice(0, 300).forEach((x, i) => {
+          const fil = tekst(x?.fil, 80);
+          if (!finnes.get(fil)) feil(400, 'Et bilde eller en video i utstillingen finnes ikke lenger i en levert logg.');
+          inn.run(u.id, fil, i, tekst(x?.tekst, 200), tekst(x?.fag, 60));
+        });
+      }
+    });
+    return { ok: true };
+  });
+  rute('DELETE', '/api/utstillinger/:id', ({ meg, p }) => {
+    krevLaerer(meg);
+    db.prepare('DELETE FROM utstillinger WHERE id = ?').run(hentUtstilling(p.id).id);
+    return { ok: true };
+  });
+  // Bilder og videoer å velge fra. Admin i testmodus ser også de eleven ikke har gitt lov til.
+  rute('GET', '/api/utstilling-kandidater', ({ meg, url }) => {
+    krevLaerer(meg);
+    const klasser = (url.searchParams.get('klasser') || '').split(',').filter(Boolean).slice(0, 20);
+    if (!klasser.length) return { kandidater: [], kanGiLov: meg.rolle === 'admin' && testmodus() };
+    const fra = url.searchParams.get('fra') || '0000-00-00', til = url.searchParams.get('til') || '9999-99-99';
+    const visAlle = meg.rolle === 'admin' && testmodus();
+    const rader = db.prepare(`${MEDIA_FRA_LOGGER} AND b.klasse_id IN (${klasser.map(() => '?').join(',')}) AND l.dato BETWEEN ? AND ?
+      ${visAlle ? '' : 'AND md.utstilling = 1'} GROUP BY md.fil ORDER BY dato DESC`).all(...klasser, fra, til);
+    return { kandidater: rader.map(kandidatUt), kanGiLov: visAlle };
+  });
+  // Til selve presentasjonen: bare det eleven (fortsatt) har gitt lov til
+  rute('GET', '/api/utstillinger/:id/vis', ({ meg, p }) => {
+    krevLaerer(meg);
+    const u = hentUtstilling(p.id);
+    const lysbilder = db.prepare(`SELECT i.fil, i.tekst, i.fag, m.type,
+        (SELECT MIN(l.dato) FROM logger l, json_each(l.data, '$.media') j WHERE json_extract(j.value, '$.fil') = i.fil) AS dato
+      FROM utstilling_innhold i JOIN media m ON m.fil = i.fil WHERE i.utstilling_id = ? AND m.utstilling = 1 ORDER BY i.rekkefolge`).all(u.id)
+      .map(r => ({ fil: r.fil, type: r.type, tekst: r.tekst, fag: r.fag, dato: r.dato }));
+    return { tittel: u.tittel, data: rensUtstillingData(JSON.parse(u.data)), lysbilder };
+  });
+
   rute('POST', '/api/registrer', async ({ req }) => {
     const ip = klientIp(req);
     if (registrerGrense.sperret(ip)) feil(429, 'For mange registreringer. Prøv igjen senere.');
@@ -204,6 +334,12 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const b = db.prepare('SELECT * FROM brukere WHERE id = ?').get(meg.id);
     const k = b.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').get(b.klasse_id) : null;
     return { bruker: brukerUt(b), klasse: k };
+  });
+
+  rute('PATCH', '/api/meg', async ({ req, meg }) => {
+    const b = await lesJson(req);
+    if (b.utstStandard !== undefined) db.prepare('UPDATE brukere SET utst_standard = ? WHERE id = ?').run(b.utstStandard ? 1 : 0, meg.id);
+    return { bruker: brukerUt(db.prepare('SELECT * FROM brukere WHERE id = ?').get(meg.id)) };
   });
 
   rute('POST', '/api/meg/passord', async ({ req, res, meg }) => {
@@ -465,10 +601,23 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     ut.on('finish', () => {
       if (avbrutt) return;
       if (!str) return avbryt(new Feil(400, 'Filen er tom.'));
-      db.prepare('INSERT INTO media (fil, eier_id, type, mime, bytes, opprettet) VALUES (?, ?, ?, ?, ?, ?)').run(fil, meg.id, regel.type, mime, str, A.naa());
-      ok({ fil, type: regel.type, bytes: str });
+      const std = db.prepare('SELECT utst_standard FROM brukere WHERE id = ?').get(meg.id)?.utst_standard ? 1 : 0;
+      db.prepare('INSERT INTO media (fil, eier_id, type, mime, bytes, opprettet, utstilling, utstilling_av, utstilling_tid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(fil, meg.id, regel.type, mime, str, A.naa(), std, std ? meg.id : null, std ? A.naa() : null);
+      ok({ fil, type: regel.type, bytes: str, utstilling: !!std });
     });
   }));
+
+  // Eleven gir (eller trekker) lov til at et bilde/en video kan brukes i utstilling – også etter levering
+  rute('PUT', '/api/media/:fil/utstilling', async ({ req, meg, p }) => {
+    krevElev(meg);
+    const m = db.prepare('SELECT * FROM media WHERE fil = ?').get(p.fil);
+    if (!m || m.eier_id !== meg.id) feil(404, 'Fant ikke filen.');
+    const b = await lesJson(req);
+    if (b.verdi) { if (!m.utstilling) db.prepare('UPDATE media SET utstilling = 1, utstilling_av = ?, utstilling_tid = ? WHERE fil = ?').run(meg.id, A.naa(), m.fil); }
+    else db.prepare('UPDATE media SET utstilling = 0, utstilling_av = NULL, utstilling_tid = ? WHERE fil = ?').run(A.naa(), m.fil);
+    return { ok: true, utstilling: !!b.verdi };
+  });
 
   // Eleven ser egne filer. Læreren ser filer som hører til en levert logg.
   rute('GET', '/api/media/:fil', ({ meg, p, res, req }) => {
@@ -505,6 +654,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/': [path.join(__dirname, 'web', 'index.html'), 'text/html; charset=utf-8'],
     '/web.js': [path.join(__dirname, 'web', 'web.js'), 'text/javascript; charset=utf-8'],
     '/web.css': [path.join(__dirname, 'web', 'web.css'), 'text/css; charset=utf-8'],
+    '/utstilling.js': [path.join(__dirname, 'web', 'utstilling.js'), 'text/javascript; charset=utf-8'],
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };
