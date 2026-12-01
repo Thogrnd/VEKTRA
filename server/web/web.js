@@ -293,30 +293,10 @@ async function tegnMeny() {
   });
   $('#loggut').onclick = loggUt;
 }
-function visSide() { leggTilFane(aktiv); tegnFaner(); $('#innhold').innerHTML = '<div class="tom">Laster …</div>'; SIDER[aktiv].tegn(); window.scrollTo(0, 0); $('#innhold').scrollTop = 0; }
-function gaaTil(id) { if (!SIDER[id] || !SIDER[id].vis()) return; aktiv = id; if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id); tegnMeny(); visSide(); }
+function visSide() { $('#innhold').innerHTML = '<div class="tom">Laster …</div>'; SIDER[aktiv].tegn(); window.scrollTo(0, 0); $('#innhold').scrollTop = 0; }
+function gaaTil(id) { if (!SIDER[id] || !SIDER[id].vis()) return; aktiv = id; if (location.hash.slice(1) !== id) history.pushState(null, '', '#' + id); tegnMeny(); visSide(); }   // pushState: tilbake-knappen på musa virker
 const modulFor = (id) => MODULER.find(m => m.sider.includes(id));
 const stiTekst = () => modulFor(aktiv)?.navn || (aktiv === 'konto' ? 'Konto' : '');
-
-/* ============ Faner (åpne sider), som i PC-programmet ============ */
-const FANEFARGE = { laerer: 'var(--blue2)', elevmappe: 'var(--purple)', admin: 'var(--orange)' };
-let faner = [];
-try { faner = JSON.parse(localStorage.getItem('vektra.faner') || '[]'); } catch {}
-const huskFaner = () => { try { localStorage.setItem('vektra.faner', JSON.stringify(faner)); } catch {} };
-function leggTilFane(id) { if (!faner.includes(id)) { faner.push(id); if (faner.length > 8) faner.splice(faner.findIndex(f => f !== id), 1); huskFaner(); } }
-function tegnFaner() {
-  faner = faner.filter(id => SIDER[id] && SIDER[id].vis());
-  $('#faner').innerHTML = faner.map(id => {
-    const m = modulFor(id), farge = FANEFARGE[m?.id] || 'var(--cyan)';
-    return `<button class="fane ${id === aktiv ? 'aktiv' : ''}" data-toppfane="${id}" style="--fc:${farge}"><span class="prikk" style="background:${farge}"></span>${m ? esc(m.navn) + ' · ' : ''}${esc(SIDER[id].navn)}<span class="x" data-lukkfane="${id}" title="Lukk">×</span></button>`;
-  }).join('');
-  $$('#faner [data-toppfane]').forEach(b => b.onclick = (e) => {
-    const lukk = e.target.closest('[data-lukkfane]');
-    if (!lukk) return gaaTil(b.dataset.toppfane);
-    const i = faner.indexOf(lukk.dataset.lukkfane); faner.splice(i, 1); huskFaner();
-    if (lukk.dataset.lukkfane === aktiv) gaaTil(faner[Math.max(0, i - 1)] || (erLaerer() ? 'klasser' : 'loggbok')); else tegnFaner();
-  });
-}
 
 /* ============ Søk i VEKTRA (sider, elever, grupper og klasser) ============ */
 let sokData = null;

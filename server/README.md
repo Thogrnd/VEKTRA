@@ -24,7 +24,7 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
 **Ikke laget ennå:** Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS). Modulene flyttes over én og én.
 
 ### Utseende som VEKTRA 1.22
-Nettversjonen har samme ramme som PC-programmet: meny med moduler, søkefelt (Ctrl+K) for sider, elever, grupper og klasser, faner for åpne sider, dato med ukenummer og sti over sidetittelen.
+Nettversjonen har samme ramme som PC-programmet: meny med moduler, søkefelt (Ctrl+K) for sider, elever, grupper og klasser, dato med ukenummer og sti over sidetittelen. Tilbake-knappen i nettleseren og på musa går til forrige side.
 
 ## Installere på vektraserver
 ```
