@@ -17,6 +17,15 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
 
 **Ikke laget ennå:** Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS). Modulene flyttes over én og én.
 
+## Installere på vektraserver
+```
+curl -fsSL https://raw.githubusercontent.com/Thogrnd/VEKTRA/v2/server/installer.sh -o installer.sh
+sudo bash installer.sh
+sudo vektra-admin ny-admin "Ditt navn" din@epost.no
+```
+Senere oppdateringer: `sudo vektra-oppdater`. Loggen: `journalctl -u vektra -n 50`.
+Koden ligger i `/opt/vektra` og dataene i `/var/lib/vektra`.
+
 ## Kjøre lokalt
 ```
 cd server
