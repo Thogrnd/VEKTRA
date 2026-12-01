@@ -4,8 +4,8 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
 
 ## Status (2.0.0-alfa.1)
 - Innlogging med e-post og passord. Passordene krypteres med scrypt, og økten varer i 30 dager.
-- Klasser med klassekode (6 tegn) som kan byttes og stenges.
-- Eleven registrerer seg med fornavn, e-post, passord og klassekode. Kontoen **venter** til en lærer godkjenner den.
+- **Grupper og klasser** (fra 2.0.0-alfa.14): grupper er det dere jobber i (loggbok, utstilling, lærertilgang) og har gruppekode (6 tegn) som kan byttes og stenges. Klasser (stamklasser, f.eks. 1BAA) brukes bare i klassekart og makkerpar. Hver elev har én gruppe og én klasse, og begge kan byttes rett i elevraden under Klasser og elever.
+- Eleven registrerer seg med fornavn, e-post, passord og gruppekode, og velger klassen sin fra en liste. Kontoen **venter** til en lærer godkjenner den.
 - Læreren kan godkjenne, avvise, stenge og flytte elever, og nullstille passord (midlertidig passord som eleven må bytte).
 - Administratoren lager lærerkontoer.
 - Loggbok: eleven skriver logger med bilder og video. **Lever** gjør ferdige logger synlige for læreren, og tilbakemeldingen vises for eleven. En levert logg er låst.
@@ -22,6 +22,9 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
 - **Sletting (bare admin)**: «Slett …» ved hver elev – velg logger (med bilder/video), elevbilde og/eller kontoen. Slettes kontoen mens noe beholdes, blir eleven «tidligere elev» (kan ikke logge inn, e-posten frigjøres, innholdet står med navnet til admin sletter det). I elevens loggbok kan admin slette enkeltlogger og enkeltbilder/-videoer.
 
 **Ikke laget ennå:** Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS). Modulene flyttes over én og én.
+
+### Utseende som VEKTRA 1.22
+Nettversjonen har samme ramme som PC-programmet: meny med moduler, søkefelt (Ctrl+K) for sider, elever, grupper og klasser, faner for åpne sider, dato med ukenummer og sti over sidetittelen.
 
 ## Installere på vektraserver
 ```
@@ -62,7 +65,8 @@ Alle forespørsler som endrer noe må ha hodet `X-VEKTRA: 1`.
 
 | | |
 |---|---|
-| `POST /api/registrer` | Elev registrerer seg med klassekode |
+| `GET /api/registrering/klasser?kode=` | Gruppenavn og klasseliste for gruppekoden (åpen, begrenset) |
+| `POST /api/registrer` | Elev registrerer seg med gruppekode og velger klasse (`stamklasseId`) |
 | `POST /api/logginn`, `POST /api/loggut`, `GET /api/meg`, `POST /api/meg/passord` | Innlogging og egen konto |
 | `GET/POST /api/klasser`, `PATCH /api/klasser/:id`, `POST /api/klasser/:id/ny-kode` | Klasser (lærer) |
 | `GET /api/elever`, `POST /api/elever/:id/godkjenn`, `…/avvis`, `…/nullstill-passord`, `PATCH /api/elever/:id` | Elever (lærer) |

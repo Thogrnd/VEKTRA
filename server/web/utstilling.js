@@ -42,7 +42,7 @@ async function visUtstillinger() {
 
 /* ---------- Rediger én utstilling ---------- */
 async function visUtstillingRediger(id) {
-  const [u, klasser] = await Promise.all([prov(() => hent('/utstillinger/' + id)), hentKlasser()]);
+  const [u, klasser] = await Promise.all([prov(() => hent('/utstillinger/' + id)), hentKlasser().then(grupperAv)]);
   if (!u) return;
   const d = u.data;
   if (!d.klasser.length && valgtKlasse) d.klasser = [valgtKlasse];
@@ -58,7 +58,7 @@ async function visUtstillingRediger(id) {
     ${kort('Navn', `<label class="felt"><span>Navn på utstillingen (vises bare for lærere)</span><input type="text" id="uttittel" value="${esc(u.tittel)}" maxlength="100"></label>`, 's12')}
     ${kort(`Innhold i utstillingen <span class="status st-ny" id="utantall"></span>`, `<div id="utliste"></div>`, 's12')}
     ${kort('Legg til bilder og video', `<div class="ut-velg">
-        <div class="felt"><span>Klasser</span><div class="lg-chips" id="utklasser">${klasser.map(k => `<button type="button" class="lg-chip ${d.klasser.includes(k.id) ? 'valgt' : ''}" data-k="${k.id}">${esc(k.navn)}</button>`).join('')}</div></div>
+        <div class="felt"><span>Grupper</span><div class="lg-chips" id="utklasser">${klasser.map(k => `<button type="button" class="lg-chip ${d.klasser.includes(k.id) ? 'valgt' : ''}" data-k="${k.id}">${esc(k.navn)}</button>`).join('')}</div></div>
         <label class="felt"><span>Fra dato</span><input type="date" data-sti="fra" value="${esc(d.fra)}"></label>
         <label class="felt"><span>Til dato</span><input type="date" data-sti="til" value="${esc(d.til)}"></label>
         <div class="felt"><span>&nbsp;</span><button class="btn" id="uthent">Hent bilder og video</button></div></div>
@@ -104,7 +104,7 @@ async function visUtstillingRediger(id) {
         <div class="ut-radknapper"><button class="btn sek liten" data-opp="${i}" ${i ? '' : 'disabled'} title="Flytt opp">↑</button>
           <button class="btn sek liten" data-ned="${i}" ${i < innhold.length - 1 ? '' : 'disabled'} title="Flytt ned">↓</button>
           <button class="btn fare liten" data-ta="${i}" title="Ta ut av utstillingen">✕</button></div></div>`).join('')
-      : '<div class="tom">Ingen bilder eller videoer valgt ennå. Velg klasser under og trykk «Hent bilder og video».</div>';
+      : '<div class="tom">Ingen bilder eller videoer valgt ennå. Velg grupper under og trykk «Hent bilder og video».</div>';
     $$('[data-tekst]').forEach(el => el.oninput = () => { innhold[+el.dataset.tekst].tekst = el.value; merk(); });
     $$('[data-fag]').forEach(el => el.onchange = () => { innhold[+el.dataset.fag].fag = el.value; merk(); });
     const flytt = (i, j) => { [innhold[i], innhold[j]] = [innhold[j], innhold[i]]; merk(); tegnListe(); };
@@ -117,7 +117,7 @@ async function visUtstillingRediger(id) {
   const med = (fil) => innhold.some(x => x.fil === fil);
   const tegnKandidater = () => {
     const el = $('#utkand');
-    if (!kandidater.length) { el.innerHTML = el.dataset.hentet ? '<div class="tom">Fant ingen bilder eller videoer fra leverte logger i valgt klasse og periode.</div>' : ''; return; }
+    if (!kandidater.length) { el.innerHTML = el.dataset.hentet ? '<div class="tom">Fant ingen bilder eller videoer fra leverte logger i valgte grupper og periode.</div>' : ''; return; }
     const utenLov = kandidater.filter(x => !x.tillatt);
     const ledige = kandidater.filter(x => x.tillatt && !med(x.fil));
     el.innerHTML = `<div class="w-knapper" style="justify-content:flex-start;margin:4px 0 12px">
@@ -155,7 +155,7 @@ async function visUtstillingRediger(id) {
     };
   };
   const hentKandidater = async () => {
-    if (!d.klasser.length) { toast('Velg minst én klasse.', true); return; }
+    if (!d.klasser.length) { toast('Velg minst én gruppe.', true); return; }
     const q = new URLSearchParams({ klasser: d.klasser.join(','), fra: d.fra || '', til: d.til || '' });
     const r = await prov(() => hent('/utstilling-kandidater?' + q));
     if (!r) return;

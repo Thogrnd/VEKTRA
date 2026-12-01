@@ -1,11 +1,11 @@
 /* VEKTRA i nettleseren – Lærer → Klassekart (fanene Klassekart og Makkerpar). Bare for lærere.
-   Elevene hentes fra Klasser og elever (godkjente elever i klassen). Rommene er felles for alle lærere. */
+   Elevene hentes fra Klasser og elever (godkjente elever i gruppa eller klassen). Rommene er felles for alle lærere. */
 'use strict';
 
 const PULTFARGER = [['#83E28E', 'Grønn lys'], ['#47D359', 'Grønn mørk'], ['#A9D3FF', 'Blå lys'], ['#6FAEF5', 'Blå mørk'],
   ['#FFE38C', 'Gul lys'], ['#FFC93D', 'Gul mørk'], ['#D6C4FF', 'Lilla lys'], ['#AE8CF7', 'Lilla mørk']];
 const GRUPPEFARGER = ['var(--blue2)', 'var(--green)', 'var(--orange)', 'var(--purple)', 'var(--cyan)', 'var(--pink)', 'var(--yellow)'];
-const kk = { fane: 'kart', romId: '', oppsettId: '', fravaer: new Set(), fravaerKlasse: '', valgt: null, rediger: false, redModus: 'gang', grupper: null, gruppeStr: 2 };
+const kk = { mal: '', fane: 'kart', romId: '', oppsettId: '', fravaer: new Set(), fravaerKlasse: '', valgt: null, rediger: false, redModus: 'gang', grupper: null, gruppeStr: 2 };
 try { Object.assign(kk, JSON.parse(localStorage.getItem('vektra.kk') || '{}'), { fravaer: new Set(), valgt: null, rediger: false, grupper: null }); } catch {}
 const kkHusk = () => { try { localStorage.setItem('vektra.kk', JSON.stringify({ fane: kk.fane, romId: kk.romId, oppsettId: kk.oppsettId, gruppeStr: kk.gruppeStr })); } catch {} };
 
@@ -24,23 +24,33 @@ function naboer(r, a, b) {
   return i1 === i2 && Math.abs(j1 - j2) === 1;
 }
 
+/* Klassekart kan lages både for en gruppe og for en klasse */
+function velgKart(id) { kk.mal = id || ''; try { localStorage.setItem('vektra.kart', kk.mal); } catch {} }
+function kartVelger(alle) {
+  if (!kk.mal) { try { kk.mal = localStorage.getItem('vektra.kart') || ''; } catch {} }
+  if (!alle.some(k => k.id === kk.mal)) velgKart((alle.find(k => k.id === valgtKlasse) || grupperAv(alle)[0] || alle[0])?.id);
+  const valg = (l) => l.map(k => `<option value="${k.id}" ${k.id === kk.mal ? 'selected' : ''}>${esc(k.navn)}</option>`).join('');
+  const g = grupperAv(alle), c = klasserAv(alle);
+  return `<select id="velgklasse" class="klassevelger" title="Velg gruppe eller klasse">${g.length ? `<optgroup label="Grupper">${valg(g)}</optgroup>` : ''}${c.length ? `<optgroup label="Klasser">${valg(c)}</optgroup>` : ''}</select>`;
+}
+
 async function visKlassekart() {
   const klasser = await hentKlasser();
   if (!klasser.length) {
     $('#innhold').innerHTML = sidehode('Klassekart') + `<div class="tom">${ingenKlasserTekst()}</div>`; return;
   }
-  klasseVelger(klasser);
-  const [rom, elever, regler] = await Promise.all([prov(() => hent('/rom')), prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))), prov(() => hent(`/klasser/${valgtKlasse}/regler`))]);
+  kartVelger(klasser);
+  const [rom, elever, regler] = await Promise.all([prov(() => hent('/rom')), prov(() => hent('/elever?klasse=' + encodeURIComponent(kk.mal))), prov(() => hent(`/klasser/${kk.mal}/regler`))]);
   if (!rom || !elever || !regler) return;
   const aktive = elever.filter(e => e.status === 'aktiv').sort((a, b) => a.navn.localeCompare(b.navn, 'nb'));
-  if (kk.fravaerKlasse !== valgtKlasse) { kk.fravaer = new Set(); kk.fravaerKlasse = valgtKlasse; kk.grupper = null; }
+  if (kk.fravaerKlasse !== kk.mal) { kk.fravaer = new Set(); kk.fravaerKlasse = kk.mal; kk.grupper = null; }
   const S = { klasser, rom, elever: aktive, regler, r: null, o: null, oppsett: [] };
   S.elev = (id) => S.elever.find(e => e.id === id);
   S.r = rom.find(x => x.id === kk.romId) || rom[0] || null;
   if (S.r) {
     kk.romId = S.r.id;
-    S.oppsett = await prov(() => hent(`/oppsett?klasse=${valgtKlasse}&rom=${S.r.id}`)) || [];
-    if (!S.oppsett.length) S.oppsett = [await prov(() => post('/oppsett', { klasseId: valgtKlasse, romId: S.r.id, navn: 'Oppsett 1' }))].filter(Boolean);
+    S.oppsett = await prov(() => hent(`/oppsett?klasse=${kk.mal}&rom=${S.r.id}`)) || [];
+    if (!S.oppsett.length) S.oppsett = [await prov(() => post('/oppsett', { klasseId: kk.mal, romId: S.r.id, navn: 'Oppsett 1' }))].filter(Boolean);
     S.o = S.oppsett.find(x => x.id === kk.oppsettId) || S.oppsett[0];
     kk.oppsettId = S.o?.id || '';
     // fjern elever som ikke lenger er i klassen
@@ -93,8 +103,8 @@ function kkTegn(S) {
   const romValg = S.rom.map(x => `<option value="${x.id}" ${x.id === r?.id ? 'selected' : ''}>${esc(x.navn)}</option>`).join('');
   const faner = `<div class="kk-faner"><button class="fane ${kk.fane === 'kart' ? 'aktiv' : ''}" data-fane="kart">Klassekart</button><button class="fane ${kk.fane === 'par' ? 'aktiv' : ''}" data-fane="par" style="--fc:var(--pink)">Makkerpar</button></div>`;
   const verktoy = kk.fane === 'kart'
-    ? `${klasseVelger(S.klasser)}${S.rom.length ? `<select class="klassevelger" id="kk-rom" title="Velg rom">${romValg}</select>` : ''}<button class="btn" id="kk-nyttrom">+ Nytt rom</button>`
-    : klasseVelger(S.klasser);
+    ? `${kartVelger(S.klasser)}${S.rom.length ? `<select class="klassevelger" id="kk-rom" title="Velg rom">${romValg}</select>` : ''}<button class="btn" id="kk-nyttrom">+ Nytt rom</button>`
+    : kartVelger(S.klasser);
   const fravaerAntall = [...kk.fravaer].filter(id => S.elev(id)).length;
   let innhold;
   if (kk.fane === 'par') innhold = kkMakkerparHtml(S, fravaerAntall);
@@ -130,7 +140,7 @@ function kkTegn(S) {
 function kkKoble(S) {
   const r = S.r, o = S.o;
   $$('[data-fane]').forEach(b => b.onclick = () => { kk.fane = b.dataset.fane; kk.valgt = null; kk.rediger = false; kkHusk(); kkTegn(S); });
-  $('#velgklasse').onchange = e => { velgKlasse(e.target.value); kk.valgt = null; visKlassekart(); };
+  $('#velgklasse').onchange = e => { velgKart(e.target.value); kk.valgt = null; visKlassekart(); };
   const romSel = $('#kk-rom'); if (romSel) romSel.onchange = e => { kk.romId = e.target.value; kk.oppsettId = ''; kk.valgt = null; visKlassekart(); };
   const nyttRom = $('#kk-nyttrom');
   if (nyttRom) nyttRom.onclick = () => {
@@ -161,7 +171,7 @@ function kkKoble(S) {
     if (sl) sl.onclick = async () => { m.lukk(); if (await bekreft(`Oppsettet «${esc(o.navn)}» slettes.`, { ja: 'Slett', fare: true }) && await prov(() => slett('/oppsett/' + o.id))) { kk.oppsettId = ''; visKlassekart(); } };
     $('#no', m.el).onsubmit = async ev => {
       ev.preventDefault(); const f = ev.target;
-      const ny = await prov(() => post('/oppsett', { klasseId: valgtKlasse, romId: r.id, navn: f.navn.value }), $('#nofeil', m.el));
+      const ny = await prov(() => post('/oppsett', { klasseId: kk.mal, romId: r.id, navn: f.navn.value }), $('#nofeil', m.el));
       if (!ny) return;
       if (f.kopi.checked) await prov(() => put('/oppsett/' + ny.id, { plasser: o.plasser, laste: o.laste }));
       m.lukk(); kk.oppsettId = ny.id; kkHusk(); visKlassekart();
@@ -325,7 +335,7 @@ function kkOverlay(html, { snuKnapp = false, tegnInnhold } = {}) {
   const sb = $('[data-snu]', rot); if (sb) sb.onclick = () => { snu = !snu; $('.kk-tavleinnhold', rot).innerHTML = tegnInnhold(snu); };
 }
 function kkTavle(S) {
-  const tegn = (snu) => `<h1>${esc(S.klasser.find(k => k.id === valgtKlasse)?.navn || '')} · ${esc(S.r.navn)}</h1>${kkGrid(S, { snu, utskrift: true })}`;
+  const tegn = (snu) => `<h1>${esc(S.klasser.find(k => k.id === kk.mal)?.navn || '')} · ${esc(S.r.navn)}</h1>${kkGrid(S, { snu, utskrift: true })}`;
   kkOverlay(tegn(false), { snuKnapp: true, tegnInnhold: tegn });
 }
 function kkUtskrift(html) {
@@ -339,7 +349,7 @@ function kkUtskrift(html) {
   Promise.race([Promise.all(bilder), new Promise(ok => setTimeout(ok, 4000))]).then(() => setTimeout(() => window.print(), 100));
 }
 function kkSkrivUt(S) {
-  const k = S.klasser.find(x => x.id === valgtKlasse);
+  const k = S.klasser.find(x => x.id === kk.mal);
   kkUtskrift(`<h1>${esc(k?.navn || '')} · ${esc(S.r.navn)}</h1><div class="smaa">${esc(S.o.navn)} · skrevet ut ${visDato(idag())}</div>${kkGrid(S, { utskrift: true })}`);
 }
 
@@ -369,7 +379,7 @@ function kkMakkerparHtml(S, fravaerAntall) {
       <div class="lg-seg" style="width:220px">${[2, 3, 4, 5].map(n => `<button type="button" data-str="${n}" class="${kk.gruppeStr === n ? 'valgt' : ''}">${n}</button>`).join('')}</div>
       <button class="btn" id="mp-trekk">🎲 Trekk på nytt</button><button class="btn sek" id="kk-fravaer">Fravær i dag${fravaerAntall ? ` (${fravaerAntall})` : ''}</button>
       <button class="btn sek" id="mp-tavla">Vis på tavla</button><button class="btn sek" id="mp-skriv">Skriv ut</button></div>
-    <div class="grid"><div class="kort s9" style="padding:16px">${S.elever.length ? kkGrupperHtml(S) : '<div class="tom">Ingen godkjente elever i klassen ennå.</div>'}</div>
+    <div class="grid"><div class="kort s9" style="padding:16px">${S.elever.length ? kkGrupperHtml(S) : '<div class="tom">Ingen godkjente elever her ennå.</div>'}</div>
     <div class="kort s3" style="--kc:var(--pink)"><div style="font-weight:700;margin-bottom:10px">Skal ikke være sammen</div>
       ${S.regler.map(x => `<div class="elevchip" style="cursor:default">${esc(S.elev(x.a)?.navn || '?')} ↔ ${esc(S.elev(x.b)?.navn || '?')}<button class="kk-xregel" data-slettregel="${x.id}" title="Fjern regelen">✕</button></div>`).join('') || '<div class="smaa" style="margin-bottom:8px">Ingen regler ennå.</div>'}
       <div class="kk-nyregel"><select id="mp-a"><option value="">Velg elev</option>${S.elever.map(e => `<option value="${e.id}">${esc(e.navn)}</option>`).join('')}</select>
@@ -382,12 +392,12 @@ function kkKobleMakkerpar(S) {
   $$('[data-str]').forEach(b => b.onclick = () => { kk.gruppeStr = +b.dataset.str; kkHusk(); const n = kkTrekk(S); tegn(); if (n) toast('Klarte ikke å følge alle reglene denne gangen. Trekk på nytt.', true); });
   $('#mp-trekk').onclick = () => { const n = kkTrekk(S); tegn(); if (n) toast('Klarte ikke å følge alle reglene denne gangen. Trekk på nytt.', true); };
   $('#kk-fravaer').onclick = () => kkFravaerDialog(S, () => { kkTrekk(S); tegn(); });
-  $('#mp-tavla').onclick = () => kkOverlay(`<h1>${esc(S.klasser.find(k => k.id === valgtKlasse)?.navn || '')} · ${kk.gruppeStr === 2 ? 'Makkerpar' : 'Grupper'}</h1>${kkGrupperHtml(S, true)}`);
-  $('#mp-skriv').onclick = () => kkUtskrift(`<h1>${esc(S.klasser.find(k => k.id === valgtKlasse)?.navn || '')} · ${kk.gruppeStr === 2 ? 'Makkerpar' : 'Grupper'}</h1><div class="smaa">Skrevet ut ${visDato(idag())}</div>${kkGrupperHtml(S, true)}`);
+  $('#mp-tavla').onclick = () => kkOverlay(`<h1>${esc(S.klasser.find(k => k.id === kk.mal)?.navn || '')} · ${kk.gruppeStr === 2 ? 'Makkerpar' : 'Grupper'}</h1>${kkGrupperHtml(S, true)}`);
+  $('#mp-skriv').onclick = () => kkUtskrift(`<h1>${esc(S.klasser.find(k => k.id === kk.mal)?.navn || '')} · ${kk.gruppeStr === 2 ? 'Makkerpar' : 'Grupper'}</h1><div class="smaa">Skrevet ut ${visDato(idag())}</div>${kkGrupperHtml(S, true)}`);
   $('#mp-leggtil').onclick = async () => {
     const a = $('#mp-a').value, b = $('#mp-b').value;
     if (!a || !b || a === b) { toast('Velg to forskjellige elever.', true); return; }
-    const ny = await prov(() => post(`/klasser/${valgtKlasse}/regler`, { a, b }));
+    const ny = await prov(() => post(`/klasser/${kk.mal}/regler`, { a, b }));
     if (ny) { S.regler.push(ny); toast('Regelen er lagt til.'); tegn(); }
   };
   $$('[data-slettregel]').forEach(b => b.onclick = async () => {

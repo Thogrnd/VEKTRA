@@ -221,3 +221,33 @@ body{background-attachment:fixed}
 .sl-valg.tom{opacity:.5}
 .sl-kommer{padding:4px 2px}
 .lg-media .lg-fjern{z-index:2}
+
+/* --- 1.22-utseende: søk, faner og Klasser og elever med grupper og klasser --- */
+.top .sok input[type=search]{background:none;border:0;padding:0;height:34px}
+.top .sok input::-webkit-search-cancel-button{display:none}
+.sokliste button:disabled{color:var(--dim);cursor:default}
+.faner:empty{display:none}
+.innhold{scroll-behavior:auto}
+.w-koe-liste{align-self:start}
+.w-koe-liste .kh{margin-bottom:8px}
+.w-listeknapp{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;border:1px solid transparent;background:none;color:var(--text);border-radius:9px;padding:9px 12px;cursor:pointer;text-align:left;font-size:13.5px;margin-bottom:2px}
+.w-listeknapp:hover{background:rgba(255,255,255,.04)}
+.w-listeknapp.valgt{border-color:var(--cyan);background:rgba(51,214,255,.07);font-weight:700;box-shadow:0 0 12px rgba(51,214,255,.18)}
+.w-listeknapp .smaa{white-space:nowrap;font-weight:400}
+.w-kodelinje{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.w-kode.liten{font-size:15px;letter-spacing:2px}
+.w-venter{border:1px solid rgba(255,138,61,.55);background:rgba(255,138,61,.07);border-radius:10px;padding:10px 12px;margin-bottom:14px}
+.w-venter-tittel{font-weight:700;color:var(--orange);margin-bottom:8px;font-size:13px}
+.w-venter-rad{display:grid;grid-template-columns:minmax(110px,1fr) minmax(0,1.2fr) 130px auto;gap:8px;align-items:center;padding:4px 0}
+.w-ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.w-rad-velger{width:auto!important;min-width:120px;padding:5px 9px!important;font-size:12.5px!important}
+.w-elevtabell td{vertical-align:middle}
+.w-elevtabell .w-knapper{gap:10px;flex-wrap:nowrap}
+.w-elevtabell .lenkeknapp{white-space:nowrap}
+tr.w-marker td{background:rgba(51,214,255,.12);transition:background 2s}
+@media (max-width:820px){
+  .faner{display:none}
+  .w-koe-liste,.w-koe-liste + .kort{grid-column:span 12!important}
+  .w-venter-rad{grid-template-columns:1fr}
+  .w-elevtabell .w-knapper{flex-wrap:wrap}
+}

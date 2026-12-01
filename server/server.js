@@ -48,6 +48,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   fs.mkdirSync(mediaMappe, { recursive: true });
   const loggInnGrense = new A.Grense(10, 15);      // 10 forsøk per 15 min per IP + e-post
   const registrerGrense = new A.Grense(20, 60);    // 20 registreringer per time per IP
+  const kodeGrense = new A.Grense(60, 15);         // oppslag på gruppekode ved registrering
 
   /* ---------- hjelpere ---------- */
   const klientIp = (req) => {
@@ -91,9 +92,12 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
 
   // elevbilde: bare lærere (og eleven selv) får adressen; ?v= gjør at nettleseren henter nytt bilde når det byttes
   const bildeUrl = (id) => { const r = db.prepare('SELECT samtykke_tid FROM elevbilder WHERE elev_id = ?').get(id); return r ? `/api/elevbilde/${id}?v=${encodeURIComponent(r.samtykke_tid)}` : null; };
-  const brukerUt = (b) => ({ id: b.id, rolle: b.rolle, navn: b.navn, epost: b.epost, klasseId: b.klasse_id || null,
+  const brukerUt = (b) => ({ id: b.id, rolle: b.rolle, navn: b.navn, epost: b.epost, klasseId: b.klasse_id || null, stamklasseId: b.stamklasse_id || null,
     status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet, utstStandard: !!b.utst_standard, arkivert: !!b.arkivert, bilde: b.rolle === 'elev' ? bildeUrl(b.id) : null });
-  const klasseUt = (k) => ({ id: k.id, navn: k.navn, skolear: k.skolear, kode: k.kode, kodeAktiv: !!k.kode_aktiv, opprettet: k.opprettet });
+  const klasseUt = (k) => ({ id: k.id, type: k.type || 'gruppe', navn: k.navn, skolear: k.skolear, kode: k.type === 'klasse' ? null : k.kode, kodeAktiv: k.type !== 'klasse' && !!k.kode_aktiv, opprettet: k.opprettet });
+  // stamklasse (type 'klasse') – brukes bare i klassekart. null/'' = ingen klasse
+  const finnStamklasse = (id) => !id ? null : (db.prepare("SELECT id FROM klasser WHERE id = ? AND type = 'klasse'").get(id) || feil(400, 'Fant ikke klassen.')).id;
+  const finnGruppe = (id) => (db.prepare("SELECT id FROM klasser WHERE id = ? AND type = 'gruppe'").get(id) || feil(400, 'Fant ikke gruppa.')).id;
   const loggUt = (l, medElev) => {
     const ut = { ...JSON.parse(l.data), id: l.id, dato: l.dato, status: l.status, levert: l.levert, opprettet: l.opprettet, endret: l.endret,
       tilbakemelding: l.tilbakemelding ? JSON.parse(l.tilbakemelding) : null, elev: l.elev_id, klasseId: l.klasse_id };
@@ -242,7 +246,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const hentRom = (id) => db.prepare('SELECT * FROM rom WHERE id = ?').get(id) || feil(404, 'Fant ikke rommet.');
   const oppsettUt = (o) => ({ id: o.id, klasseId: o.klasse_id, romId: o.rom_id, navn: o.navn, plasser: JSON.parse(o.plasser), laste: JSON.parse(o.laste), endret: o.endret });
   const hentOppsett = (id) => db.prepare('SELECT * FROM oppsett WHERE id = ?').get(id) || feil(404, 'Fant ikke oppsettet.');
-  const elevIKlasse = (id, klasse) => !!db.prepare("SELECT 1 FROM brukere WHERE id = ? AND rolle = 'elev' AND klasse_id = ? AND arkivert = 0").get(id, klasse);
+  // klassekart kan lages både for en gruppe og for en klasse
+  const elevIKlasse = (id, klasse) => !!db.prepare("SELECT 1 FROM brukere WHERE id = ? AND rolle = 'elev' AND (klasse_id = ?2 OR stamklasse_id = ?2) AND arkivert = 0").get(id, klasse);
 
   rute('GET', '/api/rom', ({ meg }) => { krevLaerer(meg); return db.prepare('SELECT * FROM rom ORDER BY navn COLLATE NOCASE').all().map(romUt); });
   rute('POST', '/api/rom', async ({ req, meg }) => {
@@ -432,6 +437,17 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return { tittel: u.tittel, data: rensUtstillingData(JSON.parse(u.data)), lysbilder };
   });
 
+  // Registrering: eleven skriver gruppekoden, og får da velge klassen sin fra lista
+  rute('GET', '/api/registrering/klasser', ({ req, url }) => {
+    const ip = klientIp(req);
+    if (kodeGrense.sperret(ip)) feil(429, 'For mange forsøk. Prøv igjen senere.');
+    kodeGrense.registrer(ip);
+    const kode = tekst(url.searchParams.get('kode') || '', 20).toUpperCase().replace(/\s/g, '');
+    const g = db.prepare("SELECT navn FROM klasser WHERE kode = ? AND kode_aktiv = 1 AND type = 'gruppe'").get(kode);
+    if (!g) feil(404, 'Finner ikke koden. Sjekk at du har skrevet den riktig.');
+    return { gruppe: g.navn, klasser: db.prepare("SELECT id, navn FROM klasser WHERE type = 'klasse' ORDER BY navn COLLATE NOCASE").all().map(k => ({ id: k.id, navn: k.navn })) };
+  }, { apen: true });
+
   rute('POST', '/api/registrer', async ({ req }) => {
     const ip = klientIp(req);
     if (registrerGrense.sperret(ip)) feil(429, 'For mange registreringer. Prøv igjen senere.');
@@ -441,11 +457,12 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     if (!epostOk(epost)) feil(400, 'Skriv en gyldig e-postadresse.');
     const pf = A.passordFeil(b.passord); if (pf) feil(400, pf);
     registrerGrense.registrer(ip);
-    const klasse = db.prepare('SELECT * FROM klasser WHERE kode = ? AND kode_aktiv = 1').get(kode);
-    if (!klasse) feil(400, 'Klassekoden er feil eller ikke i bruk lenger. Spør læreren din.');
+    const klasse = db.prepare("SELECT * FROM klasser WHERE kode = ? AND kode_aktiv = 1 AND type = 'gruppe'").get(kode);
+    if (!klasse) feil(400, 'Gruppekoden er feil eller ikke i bruk lenger. Spør læreren din.');
+    const stamklasse = finnStamklasse(tekst(b.stamklasseId, 40));
     if (db.prepare('SELECT 1 FROM brukere WHERE epost = ?').get(epost)) feil(409, 'Det finnes allerede en konto med denne e-postadressen.');
-    db.prepare(`INSERT INTO brukere (id, rolle, navn, epost, passord, klasse_id, status, opprettet) VALUES (?, 'elev', ?, ?, ?, ?, 'venter', ?)`)
-      .run(A.nyId(), navn, epost, A.hashPassord(b.passord), klasse.id, A.naa());
+    db.prepare(`INSERT INTO brukere (id, rolle, navn, epost, passord, klasse_id, stamklasse_id, status, opprettet) VALUES (?, 'elev', ?, ?, ?, ?, ?, 'venter', ?)`)
+      .run(A.nyId(), navn, epost, A.hashPassord(b.passord), klasse.id, stamklasse, A.naa());
     return { ok: true, melding: `Kontoen er laget for ${klasse.navn}. Læreren må godkjenne den før du kan logge inn.` };
   }, { apen: true });
 
@@ -475,7 +492,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   rute('GET', '/api/meg', ({ meg }) => {
     const b = db.prepare('SELECT * FROM brukere WHERE id = ?').get(meg.id);
     const k = b.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').get(b.klasse_id) : null;
-    return { bruker: brukerUt(b), klasse: k };
+    const sk = b.stamklasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').get(b.stamklasse_id) : null;
+    return { bruker: brukerUt(b), klasse: k, stamklasse: sk };
   });
 
   rute('PATCH', '/api/meg', async ({ req, meg }) => {
@@ -506,8 +524,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   /* --- klasser (lærer) --- */
   rute('GET', '/api/klasser', ({ meg }) => {
     if (erLaerer(meg)) {
-      return db.prepare(`SELECT k.*, (SELECT COUNT(*) FROM brukere b WHERE b.klasse_id = k.id AND b.status = 'aktiv') AS aktive,
-        (SELECT COUNT(*) FROM brukere b WHERE b.klasse_id = k.id AND b.status = 'venter') AS venter FROM klasser k ORDER BY k.navn`).all()
+      return db.prepare(`SELECT k.*,
+        (SELECT COUNT(*) FROM brukere b WHERE (CASE k.type WHEN 'klasse' THEN b.stamklasse_id ELSE b.klasse_id END) = k.id AND b.status = 'aktiv' AND b.arkivert = 0) AS aktive,
+        (SELECT COUNT(*) FROM brukere b WHERE (CASE k.type WHEN 'klasse' THEN b.stamklasse_id ELSE b.klasse_id END) = k.id AND b.status = 'venter') AS venter
+        FROM klasser k ORDER BY k.navn COLLATE NOCASE`).all()
         .filter(k => harKlasse(meg, k.id)).map(k => ({ ...klasseUt(k), aktive: k.aktive, venter: k.venter }));
     }
     const k = meg.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').get(meg.klasse_id) : null;
@@ -517,10 +537,12 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   rute('POST', '/api/klasser', async ({ req, meg }) => {
     krevLaerer(meg);
     const b = await lesJson(req);
-    const navn = tekst(b.navn, 60); if (!navn) feil(400, 'Klassen må ha et navn.');
-    let kode; do kode = A.nyKlassekode(); while (db.prepare('SELECT 1 FROM klasser WHERE kode = ?').get(kode));
+    const type = b.type === 'klasse' ? 'klasse' : 'gruppe';
+    const navn = tekst(b.navn, 60); if (!navn) feil(400, type === 'klasse' ? 'Klassen må ha et navn.' : 'Gruppa må ha et navn.');
+    let kode = null;
+    if (type === 'gruppe') do kode = A.nyKlassekode(); while (db.prepare('SELECT 1 FROM klasser WHERE kode = ?').get(kode));
     const id = A.nyId();
-    db.prepare('INSERT INTO klasser (id, navn, skolear, kode, kode_aktiv, opprettet) VALUES (?, ?, ?, ?, 1, ?)').run(id, navn, tekst(b.skolear, 20), kode, A.naa());
+    db.prepare('INSERT INTO klasser (id, type, navn, skolear, kode, kode_aktiv, opprettet) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, type, navn, tekst(b.skolear, 20), kode, kode ? 1 : 0, A.naa());
     if (meg.rolle === 'laerer') db.prepare('INSERT OR IGNORE INTO laerer_klasser (laerer_id, klasse_id) VALUES (?, ?)').run(meg.id, id);   // den som lager klassen, får tilgang
     return klasseUt(db.prepare('SELECT * FROM klasser WHERE id = ?').get(id));
   });
@@ -531,17 +553,27 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const b = await lesJson(req);
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Klassen må ha et navn.') : k.navn;
     const skolear = b.skolear !== undefined ? tekst(b.skolear, 20) : k.skolear;
-    const aktiv = b.kodeAktiv !== undefined ? (b.kodeAktiv ? 1 : 0) : k.kode_aktiv;
+    const aktiv = b.kodeAktiv !== undefined && k.type !== 'klasse' ? (b.kodeAktiv ? 1 : 0) : k.kode_aktiv;
     db.prepare('UPDATE klasser SET navn = ?, skolear = ?, kode_aktiv = ? WHERE id = ?').run(navn, skolear, aktiv, k.id);
     return klasseUt(db.prepare('SELECT * FROM klasser WHERE id = ?').get(k.id));
   });
 
   rute('POST', '/api/klasser/:id/ny-kode', ({ meg, p }) => {
     krevKlasse(meg, p.id);
-    db.prepare('SELECT 1 FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
+    const k = db.prepare('SELECT type FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
+    if (k.type === 'klasse') feil(400, 'Klasser har ingen kode. Elevene registrerer seg med gruppekoden.');
     let kode; do kode = A.nyKlassekode(); while (db.prepare('SELECT 1 FROM klasser WHERE kode = ?').get(kode));
     db.prepare('UPDATE klasser SET kode = ?, kode_aktiv = 1 WHERE id = ?').run(kode, p.id);
     return klasseUt(db.prepare('SELECT * FROM klasser WHERE id = ?').get(p.id));
+  });
+
+  // Slett gruppe eller klasse (bare admin). En gruppe må være tom først; i en klasse blir elevene bare stående uten klasse.
+  rute('DELETE', '/api/klasser/:id', ({ meg, p }) => {
+    krevAdmin(meg);
+    const k = db.prepare('SELECT * FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
+    if (k.type !== 'klasse' && db.prepare('SELECT 1 FROM brukere WHERE klasse_id = ?').get(k.id)) feil(409, 'Gruppa har elever (også tidligere elever eller elever som venter). Flytt eller slett dem først.');
+    db.prepare('DELETE FROM klasser WHERE id = ?').run(k.id);   // klassekart, regler og lærertilgang slettes automatisk
+    return { ok: true };
   });
 
   /* --- elever (lærer) --- */
@@ -552,7 +584,11 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     let sql = "SELECT * FROM brukere WHERE rolle = 'elev'"; const arg = [];
     if (tidligere && meg.rolle !== 'admin') feil(403, 'Bare for administrator.');
     sql += tidligere === '1' ? ' AND arkivert = 1' : tidligere === 'med' ? '' : ' AND arkivert = 0';
-    if (klasse) { krevKlasse(meg, klasse); sql += ' AND klasse_id = ?'; arg.push(klasse); }
+    if (klasse) {
+      krevKlasse(meg, klasse);
+      const erKlasse = db.prepare('SELECT type FROM klasser WHERE id = ?').get(klasse)?.type === 'klasse';
+      sql += erKlasse ? ' AND stamklasse_id = ?' : ' AND klasse_id = ?'; arg.push(klasse);
+    }
     else { const mine = mineKlasser(meg); if (mine) { sql += ` AND klasse_id IN (${mine.map(() => '?').join(',') || "''"})`; arg.push(...mine); } }
     if (status) { sql += ' AND status = ?'; arg.push(status); }
     return db.prepare(sql + ' ORDER BY navn COLLATE NOCASE').all(...arg).map(brukerUt);
@@ -564,10 +600,11 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     krevLaerer(meg);
     const e = hentElev(p.id); krevElevTilgang(meg, e);
     const b = await lesJson(req);
-    const klasseId = b.klasseId ? (db.prepare('SELECT id FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.')).id : e.klasse_id;
+    const klasseId = b.klasseId ? finnGruppe(b.klasseId) : e.klasse_id;
     krevKlasse(meg, klasseId);
+    const stamklasse = b.stamklasseId !== undefined ? finnStamklasse(b.stamklasseId) : e.stamklasse_id;
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || e.navn : e.navn;
-    db.prepare("UPDATE brukere SET status = 'aktiv', klasse_id = ?, navn = ?, godkjent_av = ?, godkjent = ? WHERE id = ?").run(klasseId, navn, meg.id, A.naa(), e.id);
+    db.prepare("UPDATE brukere SET status = 'aktiv', klasse_id = ?, stamklasse_id = ?, navn = ?, godkjent_av = ?, godkjent = ? WHERE id = ?").run(klasseId, stamklasse, navn, meg.id, A.naa(), e.id);
     return brukerUt(hentElev(e.id));
   });
 
@@ -585,15 +622,16 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const e = hentElev(p.id); krevElevTilgang(meg, e);
     const b = await lesJson(req);
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Eleven må ha et navn.') : e.navn;
-    const klasseId = b.klasseId !== undefined ? (db.prepare('SELECT id FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.')).id : e.klasse_id;
+    const klasseId = b.klasseId !== undefined ? finnGruppe(b.klasseId) : e.klasse_id;
     krevKlasse(meg, klasseId);
+    const stamklasse = b.stamklasseId !== undefined ? finnStamklasse(b.stamklasseId) : e.stamklasse_id;
     let status = e.status;
     if (b.status !== undefined) {
       if (!['aktiv', 'stengt'].includes(b.status)) feil(400, 'Ugyldig status.');
       if (e.status === 'venter') feil(400, 'Godkjenn eller avvis kontoen først.');
       status = b.status;
     }
-    db.prepare('UPDATE brukere SET navn = ?, klasse_id = ?, status = ? WHERE id = ?').run(navn, klasseId, status, e.id);
+    db.prepare('UPDATE brukere SET navn = ?, klasse_id = ?, stamklasse_id = ?, status = ? WHERE id = ?').run(navn, klasseId, stamklasse, status, e.id);
     if (status === 'stengt') A.slettAlleOkter(db, e.id);
     return brukerUt(hentElev(e.id));
   });
@@ -863,8 +901,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   // Bare lærere og eleven selv får se bildet
   rute('GET', '/api/elevbilde/:id', ({ meg, p, req, res }) => {
     if (meg.id !== p.id) {
-      const e = db.prepare("SELECT klasse_id FROM brukere WHERE id = ? AND rolle = 'elev'").get(p.id);
-      if (!erLaerer(meg) || !e || !harKlasse(meg, e.klasse_id)) feil(404, 'Fant ikke bildet.');
+      const e = db.prepare("SELECT klasse_id, stamklasse_id FROM brukere WHERE id = ? AND rolle = 'elev'").get(p.id);
+      if (!erLaerer(meg) || !e || !(harKlasse(meg, e.klasse_id) || (e.stamklasse_id && harKlasse(meg, e.stamklasse_id)))) feil(404, 'Fant ikke bildet.');
     }
     const r = db.prepare('SELECT * FROM elevbilder WHERE elev_id = ?').get(p.id) || feil(404, 'Fant ikke bildet.');
     sendFil(req, res, path.join(mediaMappe, path.basename(r.fil)), r.mime, r.bytes);

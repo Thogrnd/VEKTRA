@@ -113,7 +113,7 @@ function toast(t, feil = false) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), feil ? 6000 : 2600);
 }
 const sidehode = (tittel, tekst = '', verktoy = '') =>
-  `<div class="sidehode"><div><h1>${esc(tittel)}</h1>${tekst ? `<p>${tekst}</p>` : ''}</div>${verktoy ? `<div class="verktoy">${verktoy}</div>` : ''}</div>`;
+  `<div class="sidehode"><div>${stiTekst() ? `<div class="sti">${esc(stiTekst())} ›</div>` : ''}<h1>${esc(tittel)}</h1>${tekst ? `<p>${tekst}</p>` : ''}</div>${verktoy ? `<div class="verktoy">${verktoy}</div>` : ''}</div>`;
 const kort = (tittel, innhold, kl = 's12') => `<div class="kort ${kl}"><div class="kort-tittel" style="font-weight:700;margin-bottom:12px">${tittel}</div>${innhold}</div>`;
 /* Kjør en handling og vis feilen som melding hvis noe går galt */
 async function prov(fn, feilEl) {
@@ -125,7 +125,11 @@ async function prov(fn, feilEl) {
 let meg = null;            // innlogget bruker
 let minKlasse = null;      // elevens klasse
 let aktiv = '';            // side som vises
-let valgtKlasse = '';      // lærerens valgte klasse
+let valgtKlasse = '';      // lærerens valgte gruppe (Elevmappe, utstilling)
+let minStamklasse = null;  // elevens klasse (bare klassekart bruker klasser)
+/* Grupper er det dere jobber i (loggbok, utstilling, tilgang). Klasser brukes bare i klassekart. */
+const grupperAv = (l) => l.filter(k => k.type !== 'klasse');
+const klasserAv = (l) => l.filter(k => k.type === 'klasse');
 const erLaerer = () => meg && (meg.rolle === 'laerer' || meg.rolle === 'admin');
 
 /* ============ Innlogging og registrering ============ */
@@ -139,7 +143,7 @@ function visInngang(hva = 'logginn', melding = '') {
       <label class="felt"><span>E-post</span><input type="email" name="epost" autocomplete="username" required></label>
       <label class="felt"><span>Passord</span><input type="password" name="passord" autocomplete="current-password" required></label>
       <div class="laasfeil" id="feil"></div><button class="btn">Logg inn</button>
-      <button type="button" class="w-lenke" id="tilreg">Ny elev? Registrer deg med klassekoden</button></form>`;
+      <button type="button" class="w-lenke" id="tilreg">Ny elev? Registrer deg med gruppekoden</button></form>`;
     $('#tilreg').onclick = () => visInngang('registrer');
     $('#f').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
@@ -147,19 +151,35 @@ function visInngang(hva = 'logginn', melding = '') {
       if (r) { await startApp(); }
     };
   } else {
-    el.innerHTML = `<form class="w-boks" id="f">${topp}<h1>Registrer deg</h1><p>Klassekoden får du av læreren. Når du har registrert deg, må læreren godkjenne kontoen før du kan logge inn.</p>
+    el.innerHTML = `<form class="w-boks" id="f">${topp}<h1>Registrer deg</h1><p>Gruppekoden får du av læreren. Når du har registrert deg, må læreren godkjenne kontoen før du kan logge inn.</p>
       <label class="felt"><span>Fornavn</span><input type="text" name="navn" autocomplete="given-name" maxlength="60" required></label>
       <label class="felt"><span>E-post</span><input type="email" name="epost" autocomplete="email" required></label>
-      <label class="felt"><span>Klassekode</span><input type="text" name="kode" autocomplete="off" maxlength="12" style="text-transform:uppercase;letter-spacing:2px" required></label>
+      <label class="felt"><span>Gruppekode</span><input type="text" name="kode" autocomplete="off" maxlength="12" style="text-transform:uppercase;letter-spacing:2px" required></label>
+      <div id="regklasse"></div>
       <label class="felt"><span>Velg passord (minst 8 tegn)</span><input type="password" name="p1" autocomplete="new-password" minlength="8" required></label>
       <label class="felt"><span>Skriv passordet en gang til</span><input type="password" name="p2" autocomplete="new-password" minlength="8" required></label>
       <div class="laasfeil" id="feil"></div><button class="btn">Registrer meg</button>
       <button type="button" class="w-lenke" id="tillogg">Har du allerede en konto? Logg inn</button></form>`;
     $('#tillogg').onclick = () => visInngang('logginn');
+    // når koden er skrevet, hentes lista over klasser eleven kan velge
+    let sisteKode = '', kodeTimer;
+    $('#f').kode.oninput = (e) => {
+      clearTimeout(kodeTimer);
+      const kode = e.target.value.toUpperCase().replace(/\s/g, '');
+      if (kode.length < 6) { sisteKode = ''; $('#regklasse').innerHTML = ''; return; }
+      kodeTimer = setTimeout(async () => {
+        if (kode === sisteKode) return; sisteKode = kode;
+        try {
+          const r = await hent('/registrering/klasser?kode=' + encodeURIComponent(kode));
+          $('#regklasse').innerHTML = `<div class="smaa" style="margin:-6px 0 10px">Gruppe: <b>${esc(r.gruppe)}</b></div>` + (r.klasser.length
+            ? `<label class="felt"><span>Klassen din</span><select name="stamklasse" required><option value="">– Velg klassen du går i –</option>${r.klasser.map(k => `<option value="${k.id}">${esc(k.navn)}</option>`).join('')}</select></label>` : '');
+        } catch (x) { $('#regklasse').innerHTML = `<div class="laasfeil" style="margin:-6px 0 10px">${esc(x.message)}</div>`; }
+      }, 300);
+    };
     $('#f').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
       if (f.p1.value !== f.p2.value) { $('#feil').textContent = 'Passordene er ikke like.'; return; }
-      const r = await prov(() => post('/registrer', { navn: f.navn.value, epost: f.epost.value, klassekode: f.kode.value, passord: f.p1.value }), $('#feil'));
+      const r = await prov(() => post('/registrer', { navn: f.navn.value, epost: f.epost.value, klassekode: f.kode.value, passord: f.p1.value, stamklasseId: f.stamklasse?.value || '' }), $('#feil'));
       if (r) visInngang('logginn', r.melding);
     };
   }
@@ -188,7 +208,7 @@ function visByttPassord(tvunget) {
 
 async function loggUt() {
   await prov(() => post('/loggut'));
-  meg = null; visInngang('logginn', 'Du er logget ut.');
+  meg = null; sokData = null; visInngang('logginn', 'Du er logget ut.');
 }
 
 /* ============ Oppstart og meny ============ */
@@ -196,18 +216,23 @@ async function startApp() {
   let r;
   try { r = await hent('/meg'); }
   catch (e) { if (e.status === 401) return visInngang('logginn'); return visInngang('logginn', e.message); }
-  meg = r.bruker; minKlasse = r.klasse;
+  meg = r.bruker; minKlasse = r.klasse; minStamklasse = r.stamklasse || null;
   $('#inngang').classList.add('skjult'); $('#app').classList.remove('skjult');
   $('#profilnavn').textContent = meg.navn;
-  $('#profilrolle').textContent = meg.rolle === 'elev' ? `Elev${minKlasse ? ' · ' + minKlasse.navn : ''}` : meg.rolle === 'admin' ? 'Lærer · administrator' : 'Lærer';
+  $('#profilrolle').textContent = meg.rolle === 'elev' ? ['Elev', minKlasse?.navn, minStamklasse?.navn].filter(Boolean).join(' · ') : meg.rolle === 'admin' ? 'Lærer · administrator' : 'Lærer';
   $('#avatar').textContent = initialer(meg.navn);
-  $('#dato').textContent = dagNavn(idag());
+  $('#dato').textContent = toppDato();
+  $('#dato').classList.remove('skjul');
   hent('/status').then(s => { $('#ver').textContent = s.versjon; }).catch(() => {});
   if (meg.byttPassord) { $('#innhold').innerHTML = ''; $('#nav').innerHTML = ''; return visByttPassord(true); }
   aktiv = location.hash.slice(1) || (erLaerer() ? 'oversikt' : 'loggbok');
   if (!SIDER[aktiv] || !SIDER[aktiv].vis()) aktiv = erLaerer() ? 'oversikt' : 'loggbok';
   await tegnMeny(); visSide();
 }
+/* «tirsdag 1. desember · uke 49», som i PC-programmet */
+const MND = ['januar', 'februar', 'mars', 'april', 'mai', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'desember'];
+function ukenr(d) { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const dag = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - dag); return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7); }
+function toppDato() { const d = new Date(); return `${DAGER[d.getDay()]} ${d.getDate()}. ${MND[d.getMonth()]} · uke ${ukenr(d)}`; }
 
 const IKON = {
   bok: '<path d="M4 4h11a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4z"/><path d="M8 4v16"/>',
@@ -221,7 +246,7 @@ const IKON = {
 };
 const SIDER = {
   loggbok: { navn: 'Min loggbok', vis: () => meg.rolle === 'elev', tegn: () => visMinLoggbok() },
-  oversikt: { navn: 'Lærerens oversikt', vis: erLaerer, tegn: () => visOversikt() },
+  oversikt: { navn: 'Elevoversikt', vis: erLaerer, tegn: () => visOversikt() },
   klasser: { navn: 'Klasser og elever', vis: erLaerer, tegn: () => visKlasser() },
   klassekart: { navn: 'Klassekart', vis: erLaerer, tegn: () => visKlassekart() },
   utstilling: { navn: 'Utstilling', vis: erLaerer, tegn: () => visUtstillinger() },
@@ -259,7 +284,7 @@ async function tegnMeny() {
     `<div class="seksjon">Konto</div>
     <button class="mi ${aktiv === 'konto' ? 'aktiv' : ''}" data-side="konto"><svg viewBox="0 0 24 24">${IKON.konto}</svg><span class="lbl">Min konto</span></button>
     <button class="mi" id="loggut"><svg viewBox="0 0 24 24">${IKON.ut}</svg><span class="lbl">Logg ut</span></button>`;
-  $$('#nav [data-side]').forEach(b => b.onclick = () => { aktiv = b.dataset.side; location.hash = aktiv; tegnMeny(); visSide(); });
+  $$('#nav [data-side]').forEach(b => b.onclick = () => gaaTil(b.dataset.side));
   $$('#nav [data-modul]').forEach(b => b.onclick = () => {
     const id = b.dataset.modul;
     lukkede.has(id) ? lukkede.delete(id) : lukkede.add(id);
@@ -268,7 +293,73 @@ async function tegnMeny() {
   });
   $('#loggut').onclick = loggUt;
 }
-function visSide() { $('#innhold').innerHTML = '<div class="tom">Laster …</div>'; SIDER[aktiv].tegn(); window.scrollTo(0, 0); }
+function visSide() { leggTilFane(aktiv); tegnFaner(); $('#innhold').innerHTML = '<div class="tom">Laster …</div>'; SIDER[aktiv].tegn(); window.scrollTo(0, 0); $('#innhold').scrollTop = 0; }
+function gaaTil(id) { if (!SIDER[id] || !SIDER[id].vis()) return; aktiv = id; if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id); tegnMeny(); visSide(); }
+const modulFor = (id) => MODULER.find(m => m.sider.includes(id));
+const stiTekst = () => modulFor(aktiv)?.navn || (aktiv === 'konto' ? 'Konto' : '');
+
+/* ============ Faner (åpne sider), som i PC-programmet ============ */
+const FANEFARGE = { laerer: 'var(--blue2)', elevmappe: 'var(--purple)', admin: 'var(--orange)' };
+let faner = [];
+try { faner = JSON.parse(localStorage.getItem('vektra.faner') || '[]'); } catch {}
+const huskFaner = () => { try { localStorage.setItem('vektra.faner', JSON.stringify(faner)); } catch {} };
+function leggTilFane(id) { if (!faner.includes(id)) { faner.push(id); if (faner.length > 8) faner.splice(faner.findIndex(f => f !== id), 1); huskFaner(); } }
+function tegnFaner() {
+  faner = faner.filter(id => SIDER[id] && SIDER[id].vis());
+  $('#faner').innerHTML = faner.map(id => {
+    const m = modulFor(id), farge = FANEFARGE[m?.id] || 'var(--cyan)';
+    return `<button class="fane ${id === aktiv ? 'aktiv' : ''}" data-toppfane="${id}" style="--fc:${farge}"><span class="prikk" style="background:${farge}"></span>${m ? esc(m.navn) + ' · ' : ''}${esc(SIDER[id].navn)}<span class="x" data-lukkfane="${id}" title="Lukk">×</span></button>`;
+  }).join('');
+  $$('#faner [data-toppfane]').forEach(b => b.onclick = (e) => {
+    const lukk = e.target.closest('[data-lukkfane]');
+    if (!lukk) return gaaTil(b.dataset.toppfane);
+    const i = faner.indexOf(lukk.dataset.lukkfane); faner.splice(i, 1); huskFaner();
+    if (lukk.dataset.lukkfane === aktiv) gaaTil(faner[Math.max(0, i - 1)] || (erLaerer() ? 'klasser' : 'loggbok')); else tegnFaner();
+  });
+}
+
+/* ============ Søk i VEKTRA (sider, elever, grupper og klasser) ============ */
+let sokData = null;
+async function sokHent() {
+  if (sokData) return sokData;
+  const [elever, klasser] = erLaerer() ? await Promise.all([hent('/elever').catch(() => []), hent('/klasser').catch(() => [])]) : [[], []];
+  sokData = { elever, klasser };
+  setTimeout(() => { sokData = null; }, 60000);   // hent på nytt etter et minutt
+  return sokData;
+}
+function sokTreff(q, d) {
+  q = q.trim().toLowerCase(); if (!q) return [];
+  const t = [];
+  Object.entries(SIDER).filter(([id, x]) => x.vis() && x.navn.toLowerCase().includes(q)).forEach(([id, x]) => t.push({ tekst: x.navn, hint: modulFor(id)?.navn || 'Konto', side: id }));
+  d.klasser.filter(k => k.navn.toLowerCase().includes(q)).forEach(k => t.push({ tekst: k.navn, hint: k.type === 'klasse' ? 'Klasse' : 'Gruppe', koe: k.id }));
+  d.elever.filter(e => e.navn.toLowerCase().includes(q) || e.epost.toLowerCase().includes(q)).forEach(e => t.push({ tekst: e.navn, hint: `Elev · ${d.klasser.find(k => k.id === e.klasseId)?.navn || ''}`, koe: e.klasseId, elev: e.id }));
+  return t.slice(0, 10);
+}
+(() => {
+  const felt = $('#sokfelt'), liste = $('#sokliste');
+  let treff = [], valgt = 0;
+  const lukk = () => { liste.classList.add('skjult'); };
+  const velg = (x) => {
+    if (!x) return; felt.value = ''; lukk(); felt.blur();
+    if (x.side) return gaaTil(x.side);
+    velgKoe(x.koe); koeMarker = x.elev || '';
+    aktiv === 'klasser' ? visKlasser() : gaaTil('klasser');
+  };
+  const vis = () => {
+    liste.innerHTML = treff.length ? treff.map((x, i) => `<button class="${i === valgt ? 'valgt' : ''}" data-i="${i}">${esc(x.tekst)}<small>${esc(x.hint)}</small></button>`).join('') : '<button disabled>Ingen treff</button>';
+    liste.classList.remove('skjult');
+    $$('[data-i]', liste).forEach(b => b.onmousedown = (e) => { e.preventDefault(); velg(treff[+b.dataset.i]); });
+  };
+  felt.oninput = async () => { if (!felt.value.trim()) return lukk(); const d = await sokHent(); treff = sokTreff(felt.value, d); valgt = 0; vis(); };
+  felt.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') { valgt = Math.min(treff.length - 1, valgt + 1); vis(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { valgt = Math.max(0, valgt - 1); vis(); e.preventDefault(); }
+    else if (e.key === 'Enter') { velg(treff[valgt]); e.preventDefault(); }
+    else if (e.key === 'Escape') { felt.value = ''; lukk(); }
+  };
+  felt.onblur = () => setTimeout(lukk, 150);
+  document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && meg) { e.preventDefault(); felt.focus(); } });
+})();
 $('#skjulmeny').onclick = () => $('#side').classList.toggle('smal');
 
 /* ============ Loggkort (felles for elev og lærer) ============ */
@@ -459,31 +550,32 @@ function loggSkjema(logg) {
 }
 
 /* ============ Lærer: Lærerens oversikt ============ */
-const ingenKlasserTekst = () => meg.rolle === 'admin' ? 'Ingen klasser ennå. Lag en klasse under «Klasser og elever».'
-  : 'Administratoren har ikke gitt deg tilgang til noen klasser ennå. Be om tilgang, eller lag en ny klasse under «Klasser og elever».';
+const ingenKlasserTekst = () => meg.rolle === 'admin' ? 'Ingen grupper ennå. Lag en gruppe under «Klasser og elever».'
+  : 'Administratoren har ikke gitt deg tilgang til noen grupper ennå. Be om tilgang, eller lag en ny gruppe under «Klasser og elever».';
 async function hentKlasser() { return (await prov(() => hent('/klasser'))) || []; }
 /* Klassen læreren har valgt huskes mellom sidene (og til neste gang i samme nettleser) */
 function velgKlasse(id) { valgtKlasse = id; try { localStorage.setItem('vektra.klasse', id); } catch {} }
-function klasseVelger(klasser) {
+function klasseVelger(alle) {
+  const klasser = grupperAv(alle);
   if (!valgtKlasse) { try { valgtKlasse = localStorage.getItem('vektra.klasse') || ''; } catch {} }
   if (!klasser.some(k => k.id === valgtKlasse)) velgKlasse(klasser[0]?.id || '');
-  return `<select id="velgklasse" class="klassevelger" title="Velg klasse">${klasser.map(k => `<option value="${k.id}" ${k.id === valgtKlasse ? 'selected' : ''}>${esc(k.navn)}${k.venter ? ` · ${k.venter} venter` : ''}</option>`).join('')}</select>`;
+  return `<select id="velgklasse" class="klassevelger" title="Velg gruppe">${klasser.map(k => `<option value="${k.id}" ${k.id === valgtKlasse ? 'selected' : ''}>${esc(k.navn)}${k.venter ? ` · ${k.venter} venter` : ''}</option>`).join('')}</select>`;
 }
 async function visOversikt(elevId) {
   const klasser = await hentKlasser();
-  if (!klasser.length) {
-    $('#innhold').innerHTML = sidehode('Lærerens oversikt') + `<div class="tom">${ingenKlasserTekst()}</div>`;
+  if (!grupperAv(klasser).length) {
+    $('#innhold').innerHTML = sidehode('Elevoversikt') + `<div class="tom">${ingenKlasserTekst()}</div>`;
     return;
   }
   const velger = klasseVelger(klasser);
   if (elevId) return visElevLogger(elevId);
   const rader = await prov(() => hent('/oversikt/' + valgtKlasse)) || [];
   const status = (r) => !r.siste ? st('Ingen leverte', 'hoy') : -dagerTil(r.siste) <= 7 ? st(`Siste ${visDato(r.siste)}`, 'ok') : st(`Siste ${visDato(r.siste)}`, 'gul');
-  $('#innhold').innerHTML = sidehode('Lærerens oversikt', 'Hvem har levert logg, og hvem trenger en påminnelse? Klikk på en elev for å lese loggene og gi tilbakemelding.', velger) +
+  $('#innhold').innerHTML = sidehode('Elevoversikt', 'Hvem har levert logg, og hvem trenger en påminnelse? Klikk på en elev for å lese loggene og gi tilbakemelding.', velger) +
     kort(`Elever i ${esc(klasser.find(k => k.id === valgtKlasse)?.navn || '')}`, rader.length ? `<div class="w-tabell"><table><thead><tr><th>Elev</th><th>Status</th><th>Leverte logger</th><th>Snitt 1–6</th><th>Uten tilbakemelding</th></tr></thead><tbody>
       ${rader.map(r => `<tr class="klikk" data-elev="${r.id}" style="cursor:pointer"><td><div class="w-elevnavn">${elevAvatar(r, 30)}<b>${esc(r.navn)}</b></div>${r.status === 'stengt' ? ' ' + st('Stengt', 'hoy') : ''}</td><td>${status(r)}</td><td>${r.levert}</td>
         <td>${r.snitt ? tall(r.snitt) : '–'}</td><td>${r.utenTilbakemelding ? st(r.utenTilbakemelding, 'pa') : '0'}</td></tr>`).join('')}</tbody></table></div>`
-      : '<div class="tom">Ingen godkjente elever i klassen ennå.</div>');
+      : '<div class="tom">Ingen godkjente elever i gruppa ennå.</div>');
   $('#velgklasse').onchange = e => { velgKlasse(e.target.value); visOversikt(); };
   $$('[data-elev]').forEach(tr => tr.onclick = () => visOversikt(tr.dataset.elev));
 }
@@ -491,7 +583,8 @@ const dagerTil = (s) => s ? Math.round((new Date(s) - new Date(idag())) / 864000
 
 async function visElevLogger(elevId) {
   const logger = await prov(() => hent('/logger?elev=' + encodeURIComponent(elevId))) || [];
-  const elever = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse) + (meg.rolle === 'admin' ? '&tidligere=med' : ''))) || [];
+  let elever = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse) + (meg.rolle === 'admin' ? '&tidligere=med' : ''))) || [];
+  if (!elever.some(e => e.id === elevId)) elever = await prov(() => hent('/elever' + (meg.rolle === 'admin' ? '?tidligere=med' : ''))) || [];
   const elev = elever.find(e => e.id === elevId);
   const erAdmin = meg.rolle === 'admin';
   const navn = elev?.navn || logger[0]?.elevNavn || 'Elev';
@@ -499,8 +592,8 @@ async function visElevLogger(elevId) {
     `<button class="btn sek" id="tilbake">‹ Tilbake</button>${erAdmin && elev ? `<button class="btn fare" id="slettelev">Slett …</button>` : ''}`) +
     (elev?.arkivert ? `<div class="ut-testmodus" style="margin-bottom:14px">Tidligere elev: kontoen er slettet, men loggene er tatt vare på.</div>` : '') +
     (logger.length ? logger.map(l => loggKort(l, { laerer: true, admin: erAdmin })).join('') : '<div class="tom">Eleven har ikke levert noen logger ennå.</div>');
-  $('#tilbake').onclick = () => elev?.arkivert ? (aktiv = 'klasser', location.hash = 'klasser', tegnMeny(), visKlasser()) : visOversikt();
-  const se = $('#slettelev'); if (se) se.onclick = () => slettElevDialog(elev, () => visElevLogger(elevId), () => { aktiv = 'klasser'; location.hash = 'klasser'; tegnMeny(); visKlasser(); });
+  $('#tilbake').onclick = () => elev?.arkivert ? gaaTil('klasser') : visOversikt();
+  const se = $('#slettelev'); if (se) se.onclick = () => slettElevDialog(elev, () => visElevLogger(elevId), () => gaaTil('klasser'));
   $$('[data-slettlogg]').forEach(b => b.onclick = async () => {
     if (!await bekreft('Loggen slettes, med bildene og videoene i den. Er noe av det med i en utstilling, forsvinner det derfra også. Dette kan ikke angres.', { ja: 'Slett loggen', fare: true, tittel: 'Slette loggen?' })) return;
     if (await prov(() => slett('/admin/logger/' + b.dataset.slettlogg))) { toast('Loggen er slettet.'); visElevLogger(elevId); }
@@ -518,77 +611,131 @@ async function visElevLogger(elevId) {
 }
 
 /* ============ Lærer: Klasser og elever ============ */
+// Venstre: grupper (det dere jobber i) og klasser (bare klassekart). Høyre: elevene i det som er valgt.
+let koeValg = '', koeMarker = '';
+function velgKoe(id) { koeValg = id || ''; try { localStorage.setItem('vektra.koe', koeValg); } catch {} }
+const kodeMelding = (kode) => `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med gruppekoden»\n3. Skriv fornavnet ditt, e-posten din og gruppekoden: ${kode}\n4. Velg klassen du går i\n5. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`;
+
 async function visKlasser() {
-  const klasser = await hentKlasser();
-  const klasseValg = (valgt) => klasser.map(k => `<option value="${k.id}" ${k.id === valgt ? 'selected' : ''}>${esc(k.navn)}</option>`).join('');
-  if (!klasser.length) {
-    $('#innhold').innerHTML = sidehode('Klasser og elever', 'Elevene registrerer seg selv med klassekoden. Du godkjenner dem her før de kan logge inn.',
-      `<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="tom">${meg.rolle === 'admin' ? 'Ingen klasser ennå. Trykk «+ Ny klasse» for å lage den første.' : 'Du har ikke tilgang til noen klasser ennå. Be administratoren om tilgang, eller trykk «+ Ny klasse» for å lage en ny.'}</div>`;
-    $('#nyklasse').onclick = () => klasseSkjema();
+  const alle = await hentKlasser();
+  const grupper = grupperAv(alle), klasser = klasserAv(alle);
+  const erAdmin = meg.rolle === 'admin';
+  if (!koeValg) { try { koeValg = localStorage.getItem('vektra.koe') || ''; } catch {} }
+  if (!alle.some(k => k.id === koeValg)) velgKoe((alle.find(k => k.id === valgtKlasse) || grupper[0] || klasser[0])?.id);
+  const k = alle.find(x => x.id === koeValg);
+  const erGruppe = k && k.type !== 'klasse';
+  if (erGruppe) velgKlasse(k.id);   // samme gruppe er valgt i Elevmappe
+
+  const knapper = `<button class="btn sek" id="nyklasse">+ Ny klasse</button><button class="btn" id="nygruppe">+ Ny gruppe</button>`;
+  const tekst = 'Grupper er det dere jobber i. Klasser brukes bare i klassekart.';
+  if (!alle.length) {
+    $('#innhold').innerHTML = sidehode('Klasser og elever', tekst, knapper) + `<div class="tom">${erAdmin ? 'Ingen grupper ennå. Trykk «+ Ny gruppe» for å lage den første, og «+ Ny klasse» for klassene.' : 'Du har ikke tilgang til noen grupper ennå. Be administratoren om tilgang, eller lag en ny gruppe.'}</div>`;
+    $('#nygruppe').onclick = () => klasseSkjema(null, 'gruppe');
+    $('#nyklasse').onclick = () => klasseSkjema(null, 'klasse');
     return;
   }
-  const velger = klasseVelger(klasser);
-  const k = klasser.find(x => x.id === valgtKlasse);
-  const alle = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || [];
-  const venter = alle.filter(e => e.status === 'venter');
-  const tidligere = meg.rolle === 'admin' ? (await prov(() => hent(`/elever?klasse=${encodeURIComponent(valgtKlasse)}&tidligere=1`)) || []) : [];
-  const elever = alle.filter(e => e.status !== 'venter');
 
-  $('#innhold').innerHTML = sidehode('Klasser og elever', 'Elevene registrerer seg selv med klassekoden. Du godkjenner dem her før de kan logge inn.',
-    `${velger}<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="grid">` +
-    kort(`Venter på godkjenning i ${esc(k.navn)} ${venter.length ? st(venter.length, 'hoy') : ''}`, venter.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Registrert</th><th></th></tr></thead><tbody>
-      ${venter.map(e => `<tr><td><input type="text" value="${esc(e.navn)}" data-vnavn="${e.id}" maxlength="60" style="min-width:120px"></td><td>${esc(e.epost)}</td><td>${visDato(e.opprettet)}</td>
-        <td><div class="w-knapper"><button class="btn liten" data-godkjenn="${e.id}">Godkjenn</button><button class="btn fare liten" data-avvis="${e.id}">Avvis</button></div></td></tr>`).join('')}
-      </tbody></table></div><div class="smaa" style="margin-top:8px">Sjekk at du kjenner igjen navnet og e-posten. Du kan rette navnet før du godkjenner, og flytte eleven til en annen klasse etterpå.</div>`
-      : '<div class="tom">Ingen venter på godkjenning i denne klassen.</div>', 's12') +
-    kort(esc(k.navn), `<div class="w-tabell"><table><thead><tr><th>Skoleår</th><th>Klassekode</th><th>Elever</th><th></th></tr></thead><tbody>
-      <tr><td>${esc(k.skolear || '–')}</td>
-        <td>${k.kodeAktiv ? `<span class="w-kode">${esc(k.kode)}</span>` : st('Kode stengt', 'hoy')}</td><td>${k.aktive}${k.venter ? ` <span class="smaa">(+${k.venter} venter)</span>` : ''}</td>
-        <td><div class="w-knapper">${k.kodeAktiv ? `<button class="btn sek liten" data-kodemelding="${k.id}">Melding til elevene</button>` : ''}<button class="btn sek liten" data-nykode="${k.id}">Ny kode</button>
-          <button class="btn sek liten" data-kodeav="${k.id}" data-aktiv="${k.kodeAktiv ? 1 : 0}">${k.kodeAktiv ? 'Steng kode' : 'Åpne kode'}</button>
-          <button class="btn sek liten" data-endreklasse="${k.id}">Endre</button></div></td></tr>
-      </tbody></table></div><div class="smaa" style="margin-top:8px">Steng koden når alle elevene har registrert seg, så ingen andre kan bruke den.</div>`, 's12') +
-    kort(`Elever i ${esc(k.navn)}`, elever.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Status</th><th>Flytt til klasse</th><th></th></tr></thead><tbody>
-      ${elever.map(e => `<tr><td><div class="w-elevnavn">${elevAvatar(e, 34)}<b>${esc(e.navn)}</b></div></td><td>${esc(e.epost)}</td><td>${e.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
-        <td><select class="klassevelger" data-flytt="${e.id}">${klasseValg(e.klasseId)}</select></td>
-        <td><div class="w-knapper"><button class="btn sek liten" data-bilde="${e.id}">${e.bilde ? 'Bytt bilde' : '+ Bilde'}</button><button class="btn sek liten" data-nullstill="${e.id}">Nytt passord</button>${meg.rolle === 'admin' ? `<button class="btn fare liten" data-slettelev="${e.id}">Slett …</button>` : ''}
-          <button class="btn ${e.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${e.id}" data-status="${e.status}">${e.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div></td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i denne klassen ennå.</div>', 's12') +
-    (tidligere.length ? kort(`Tidligere elever i ${esc(k.navn)} <span class="smaa">(bare du ser dette)</span>`, `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>Konto slettet</th><th></th></tr></thead><tbody>
+  const [elevRader, tidligere] = await Promise.all([
+    k ? prov(() => hent('/elever?klasse=' + encodeURIComponent(k.id))) : [],
+    erAdmin && erGruppe ? prov(() => hent(`/elever?klasse=${encodeURIComponent(k.id)}&tidligere=1`)) : []]);
+  const radene = elevRader || [];
+  const venter = erGruppe ? radene.filter(e => e.status === 'venter') : [];
+  const elever = radene.filter(e => e.status !== 'venter');
+
+  const listeKnapp = (x) => `<button class="w-listeknapp ${x.id === koeValg ? 'valgt' : ''}" data-koe="${x.id}"><span>${esc(x.navn)}</span>
+    <span class="smaa">${x.aktive} ${x.aktive === 1 ? 'elev' : 'elever'}${x.venter && x.type !== 'klasse' ? ` · <b style="color:var(--orange)">${x.venter} venter</b>` : ''}</span></button>`;
+  const venstre = `<div class="kort s4 w-koe-liste">
+      <div class="kh"><h3>Grupper</h3></div>
+      ${grupper.length ? grupper.map(listeKnapp).join('') : '<div class="smaa">Ingen grupper ennå.</div>'}
+      <div class="kh" style="margin-top:18px"><h3>Klasser</h3><span class="smaa">bare klassekart</span></div>
+      ${klasser.length ? klasser.map(listeKnapp).join('') : '<div class="smaa">Ingen klasser ennå. Lag klassene med «+ Ny klasse», så kan elevene velge dem når de registrerer seg.</div>'}
+    </div>`;
+
+  const gruppeValg = (valgt) => `${grupper.some(g => g.id === valgt) ? '' : `<option value="${esc(valgt || '')}" selected>${esc(alle.find(g => g.id === valgt)?.navn || '(annen gruppe)')}</option>`}${grupper.map(g => `<option value="${g.id}" ${g.id === valgt ? 'selected' : ''}>${esc(g.navn)}</option>`).join('')}`;
+  const klasseValgHtml = (valgt) => `<option value="" ${!valgt ? 'selected' : ''}>Ingen klasse</option>${klasser.map(c => `<option value="${c.id}" ${c.id === valgt ? 'selected' : ''}>${esc(c.navn)}</option>`).join('')}`;
+  const navnCelle = (e) => `<div class="w-elevnavn">${elevAvatar(e, 32)}<b>${esc(e.navn)}</b>${e.status === 'stengt' ? ' ' + st('Stengt', 'hoy') : ''}</div>`;
+
+  let hoyre = '';
+  if (!k) hoyre = `<div class="kort s8"><div class="tom">Velg en gruppe eller klasse.</div></div>`;
+  else if (erGruppe) {
+    hoyre = `<div class="kort s8">
+      <div class="kh"><h3>Elever i ${esc(k.navn)} (${elever.length})</h3><div class="hoyre"><button class="lenkeknapp" data-endreklasse>Endre navn</button>${erAdmin ? '<button class="lenkeknapp fare" data-slettklasse>Slett gruppe</button>' : ''}</div></div>
+      <div class="w-kodelinje">${k.kodeAktiv ? `<span class="smaa">Gruppekode</span><span class="w-kode liten">${esc(k.kode)}</span>
+        <button class="btn sek liten" data-kodemelding>Melding til elevene</button>` : st('Gruppekoden er stengt', 'hoy')}
+        <button class="btn sek liten" data-nykode>Ny kode</button><button class="btn sek liten" data-kodeav>${k.kodeAktiv ? 'Steng kode' : 'Åpne kode'}</button>
+        ${k.skolear ? `<span class="smaa" style="margin-left:auto">Skoleår ${esc(k.skolear)}</span>` : ''}</div>
+      ${venter.length ? `<div class="w-venter"><div class="w-venter-tittel">${venter.length === 1 ? '1 elev venter' : venter.length + ' elever venter'} på godkjenning</div>
+        ${venter.map(e => `<div class="w-venter-rad"><input type="text" value="${esc(e.navn)}" data-vnavn="${e.id}" maxlength="60" title="Du kan rette navnet før du godkjenner">
+          <span class="smaa w-ell">${esc(e.epost)}</span>
+          <select class="w-rad-velger" data-vklasse="${e.id}" title="Klassen eleven valgte">${klasseValgHtml(e.stamklasseId)}</select>
+          <div class="w-knapper"><button class="btn liten" data-godkjenn="${e.id}">Godkjenn</button><button class="btn fare liten" data-avvis="${e.id}">Avvis</button></div></div>`).join('')}
+        <div class="smaa" style="margin-top:6px">Sjekk at du kjenner igjen navnet og e-posten, og at klassen stemmer.</div></div>` : ''}
+      ${elever.length ? `<div class="w-tabell"><table class="w-elevtabell"><thead><tr><th>Navn</th><th>E-post</th><th>Gruppe</th><th>Klasse</th><th></th></tr></thead><tbody>
+        ${elever.map(e => `<tr data-elevrad="${e.id}"><td>${navnCelle(e)}</td><td class="smaa">${esc(e.epost)}</td>
+          <td><select class="w-rad-velger" data-flytt="${e.id}" title="Flytt til en annen gruppe">${gruppeValg(e.klasseId)}</select></td>
+          <td><select class="w-rad-velger" data-flyttk="${e.id}" title="Bytt klasse">${klasseValgHtml(e.stamklasseId)}</select></td>
+          <td><div class="w-knapper"><button class="lenkeknapp" data-bilde="${e.id}">${e.bilde ? 'Bytt bilde' : 'Bilde'}</button><button class="lenkeknapp" data-nullstill="${e.id}">Passord</button>
+            <button class="lenkeknapp ${e.status === 'aktiv' ? '' : ''}" data-steng="${e.id}" data-status="${e.status}">${e.status === 'aktiv' ? 'Steng' : 'Åpne'}</button>${erAdmin ? `<button class="lenkeknapp fare" data-slettelev="${e.id}">Slett …</button>` : ''}</div></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i gruppa ennå. Gi elevene gruppekoden, så registrerer de seg selv.</div>'}
+    </div>`;
+  } else {
+    hoyre = `<div class="kort s8">
+      <div class="kh"><h3>Elever i klasse ${esc(k.navn)} (${elever.length})</h3><div class="hoyre"><button class="lenkeknapp" data-endreklasse>Endre navn</button>${erAdmin ? '<button class="lenkeknapp fare" data-slettklasse>Slett klasse</button>' : ''}</div></div>
+      <div class="smaa" style="margin:-6px 0 12px">Klassen brukes bare i klassekart. Elevene velger klassen sin når de registrerer seg, og du kan bytte den her.</div>
+      ${elever.length ? `<div class="w-tabell"><table class="w-elevtabell"><thead><tr><th>Navn</th><th>Gruppe</th><th>Klasse</th></tr></thead><tbody>
+        ${elever.map(e => `<tr data-elevrad="${e.id}"><td>${navnCelle(e)}</td><td>${esc(alle.find(g => g.id === e.klasseId)?.navn || '–')}</td>
+          <td><select class="w-rad-velger" data-flyttk="${e.id}" title="Bytt klasse">${klasseValgHtml(e.stamklasseId)}</select></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="tom">Ingen elever har valgt denne klassen ennå.</div>'}
+    </div>`;
+  }
+
+  const tidligereKort = (tidligere || []).length ? kort(`Tidligere elever i ${esc(k.navn)} <span class="smaa">(bare du ser dette)</span>`, `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>Konto slettet</th><th></th></tr></thead><tbody>
       ${tidligere.map(e => `<tr><td><div class="w-elevnavn">${elevAvatar(e, 30)}<b>${esc(e.navn)}</b></div></td><td>${st('Kontoen er slettet', 'gul')}</td>
         <td><div class="w-knapper"><button class="btn sek liten" data-tlogger="${e.id}">Se logger</button><button class="btn fare liten" data-slettelev="${e.id}">Slett …</button></div></td></tr>`).join('')}
-      </tbody></table></div><div class="smaa" style="margin-top:8px">Innholdet du valgte å ta vare på da kontoen ble slettet. Slett det når det ikke trengs lenger.</div>`, 's12') : '') + `</div>`;
+      </tbody></table></div><div class="smaa" style="margin-top:8px">Innholdet du valgte å ta vare på da kontoen ble slettet. Slett det når det ikke trengs lenger.</div>`, 's12') : '';
 
-  $('#nyklasse').onclick = () => klasseSkjema();
-  $('#velgklasse').addEventListener('change', e => { velgKlasse(e.target.value); visKlasser(); });
+  $('#innhold').innerHTML = sidehode('Klasser og elever', tekst, knapper) + `<div class="grid">${venstre}${hoyre}${tidligereKort}</div>`;
+
+  if (koeMarker) { const rad = $(`[data-elevrad="${koeMarker}"]`); koeMarker = ''; if (rad) { rad.classList.add('w-marker'); rad.scrollIntoView({ block: 'center' }); } }
+  const oppdater = async () => { sokData = null; await tegnMeny(); visKlasser(); };
+  $('#nygruppe').onclick = () => klasseSkjema(null, 'gruppe');
+  $('#nyklasse').onclick = () => klasseSkjema(null, 'klasse');
+  $$('[data-koe]').forEach(b => b.onclick = () => { velgKoe(b.dataset.koe); visKlasser(); });
+  const eb = $('[data-endreklasse]'); if (eb) eb.onclick = () => klasseSkjema(k, k.type);
+  const sk = $('[data-slettklasse]');
+  if (sk) sk.onclick = async () => {
+    if (erGruppe && (radene.length || (tidligere || []).length)) { info('Gruppa har elever', `<p>Flytt elevene til en annen gruppe (eller slett dem) før du sletter <b>${esc(k.navn)}</b>.</p>`); return; }
+    if (!await bekreft(erGruppe ? `Gruppa <b>${esc(k.navn)}</b> slettes, med klassekart og makkerpar-regler for den.`
+      : `Klassen <b>${esc(k.navn)}</b> slettes, med klassekart og makkerpar-regler for den. Elevene blir stående uten klasse, men beholder gruppa si.`, { ja: 'Slett', fare: true, tittel: erGruppe ? 'Slette gruppa?' : 'Slette klassen?' })) return;
+    if (await prov(() => slett('/klasser/' + k.id))) { toast(`${k.navn} er slettet.`); velgKoe(''); oppdater(); }
+  };
   $$('[data-bilde]').forEach(b => b.onclick = () => elevbildeDialog(elever.find(e => e.id === b.dataset.bilde), visKlasser));
-  $$('[data-slettelev]').forEach(b => b.onclick = () => slettElevDialog([...elever, ...tidligere].find(e => e.id === b.dataset.slettelev), visKlasser, visKlasser));
+  $$('[data-slettelev]').forEach(b => b.onclick = () => slettElevDialog([...elever, ...(tidligere || [])].find(e => e.id === b.dataset.slettelev), visKlasser, oppdater));
   $$('[data-tlogger]').forEach(b => b.onclick = () => visElevLogger(b.dataset.tlogger));
-  const oppdater = async () => { await tegnMeny(); visKlasser(); };
   $$('[data-godkjenn]').forEach(b => b.onclick = async () => {
     const id = b.dataset.godkjenn;
-    const r = await prov(() => post(`/elever/${id}/godkjenn`, { navn: $(`[data-vnavn="${id}"]`).value }));
+    const r = await prov(() => post(`/elever/${id}/godkjenn`, { navn: $(`[data-vnavn="${id}"]`).value, stamklasseId: $(`[data-vklasse="${id}"]`).value }));
     if (r) { toast(`${r.navn} er godkjent og kan logge inn.`); oppdater(); }
   });
   $$('[data-avvis]').forEach(b => b.onclick = async () => {
-    if (!await bekreft('Kontoen slettes. Eleven kan registrere seg på nytt med klassekoden.', { ja: 'Avvis', fare: true })) return;
+    if (!await bekreft('Kontoen slettes. Eleven kan registrere seg på nytt med gruppekoden.', { ja: 'Avvis', fare: true })) return;
     if (await prov(() => post(`/elever/${b.dataset.avvis}/avvis`))) { toast('Kontoen er avvist.'); oppdater(); }
   });
-  $$('[data-nykode]').forEach(b => b.onclick = async () => {
-    if (!await bekreft('Den gamle koden slutter å virke. Elever som allerede er registrert, påvirkes ikke.', { ja: 'Lag ny kode', tittel: 'Ny klassekode?' })) return;
-    const r = await prov(() => post(`/klasser/${b.dataset.nykode}/ny-kode`));
-    if (r) { info('Ny klassekode', `<p>Den nye koden for ${esc(r.navn)} er:</p><p class="w-kode">${esc(r.kode)}</p>`, `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med klassekoden»\n3. Skriv fornavnet ditt, e-posten din og klassekoden: ${r.kode}\n4. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`); visKlasser(); }
-  });
-  $$('[data-kodemelding]').forEach(b => b.onclick = () => {
-    const r = klasser.find(k => k.id === b.dataset.kodemelding);
-    info(`Klassekode for ${r.navn}`, `<p class="w-kode">${esc(r.kode)}</p>`, `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med klassekoden»\n3. Skriv fornavnet ditt, e-posten din og klassekoden: ${r.kode}\n4. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`);
-  });
-  $$('[data-kodeav]').forEach(b => b.onclick = async () => {
-    if (await prov(() => patch(`/klasser/${b.dataset.kodeav}`, { kodeAktiv: b.dataset.aktiv !== '1' }))) visKlasser();
-  });
-  $$('[data-endreklasse]').forEach(b => b.onclick = () => klasseSkjema(klasser.find(k => k.id === b.dataset.endreklasse)));
+  const nk = $('[data-nykode]');
+  if (nk) nk.onclick = async () => {
+    if (!await bekreft('Den gamle koden slutter å virke. Elever som allerede er registrert, påvirkes ikke.', { ja: 'Lag ny kode', tittel: 'Ny gruppekode?' })) return;
+    const r = await prov(() => post(`/klasser/${k.id}/ny-kode`));
+    if (r) { info('Ny gruppekode', `<p>Den nye koden for ${esc(r.navn)} er:</p><p class="w-kode">${esc(r.kode)}</p>`, kodeMelding(r.kode)); visKlasser(); }
+  };
+  const km = $('[data-kodemelding]'); if (km) km.onclick = () => info(`Gruppekode for ${k.navn}`, `<p class="w-kode">${esc(k.kode)}</p>`, kodeMelding(k.kode));
+  const ka = $('[data-kodeav]'); if (ka) ka.onclick = async () => { if (await prov(() => patch(`/klasser/${k.id}`, { kodeAktiv: !k.kodeAktiv }))) visKlasser(); };
   $$('[data-flytt]').forEach(s => s.onchange = async () => {
-    if (await prov(() => patch(`/elever/${s.dataset.flytt}`, { klasseId: s.value }))) { toast('Eleven er flyttet.'); visKlasser(); }
+    const g = grupper.find(x => x.id === s.value);
+    if (await prov(() => patch(`/elever/${s.dataset.flytt}`, { klasseId: s.value }))) { toast(`Eleven er flyttet til ${g?.navn || 'den nye gruppa'}.`); oppdater(); } else visKlasser();
+  });
+  $$('[data-flyttk]').forEach(s => s.onchange = async () => {
+    const c = klasser.find(x => x.id === s.value);
+    if (await prov(() => patch(`/elever/${s.dataset.flyttk}`, { stamklasseId: s.value }))) { toast(c ? `Eleven går nå i ${c.navn}.` : 'Eleven har ingen klasse.'); oppdater(); } else visKlasser();
   });
   $$('[data-steng]').forEach(b => b.onclick = async () => {
     const steng = b.dataset.status === 'aktiv';
@@ -604,19 +751,21 @@ async function visKlasser() {
   });
 }
 
-function klasseSkjema(k) {
+function klasseSkjema(k, type = 'gruppe') {
+  const erKlasse = type === 'klasse';
   const aar = new Date().getMonth() >= 6 ? new Date().getFullYear() : new Date().getFullYear() - 1;
-  const m = modal(`<h2>${k ? 'Endre klasse' : 'Ny klasse'}</h2><form id="ks">
-    <label class="felt"><span>Navn på klassen *</span><input type="text" name="navn" value="${esc(k?.navn || '')}" maxlength="60" placeholder="f.eks. BA1A" required></label>
+  const m = modal(`<h2>${k ? (erKlasse ? 'Endre klasse' : 'Endre gruppe') : (erKlasse ? 'Ny klasse' : 'Ny gruppe')}</h2>
+    <p>${erKlasse ? 'Klassen brukes bare i klassekart. Elevene velger den selv når de registrerer seg.' : 'En gruppe er det dere jobber i. Elevene registrerer seg med gruppekoden.'}</p><form id="ks">
+    <label class="felt"><span>Navn *</span><input type="text" name="navn" value="${esc(k?.navn || '')}" maxlength="60" placeholder="${erKlasse ? 'f.eks. 1BAA' : 'f.eks. Gruppe Thomas'}" required></label>
     <label class="felt"><span>Skoleår</span><input type="text" name="skolear" value="${esc(k?.skolear ?? `${aar}-${String(aar + 1).slice(2)}`)}" maxlength="20"></label>
-    <div class="laasfeil" id="ksfeil"></div><div class="knapper"><button type="button" class="btn sek" data-avbryt>Avbryt</button><button class="btn">${k ? 'Lagre' : 'Lag klasse'}</button></div></form>`);
+    <div class="laasfeil" id="ksfeil"></div><div class="knapper"><button type="button" class="btn sek" data-avbryt>Avbryt</button><button class="btn">${k ? 'Lagre' : erKlasse ? 'Lag klasse' : 'Lag gruppe'}</button></div></form>`);
   $('[data-avbryt]', m.el).onclick = m.lukk;
   $('#ks', m.el).onsubmit = async e => {
     e.preventDefault(); const f = e.target;
-    const r = await prov(() => k ? patch('/klasser/' + k.id, { navn: f.navn.value, skolear: f.skolear.value }) : post('/klasser', { navn: f.navn.value, skolear: f.skolear.value }), $('#ksfeil', m.el));
+    const r = await prov(() => k ? patch('/klasser/' + k.id, { navn: f.navn.value, skolear: f.skolear.value }) : post('/klasser', { navn: f.navn.value, skolear: f.skolear.value, type }), $('#ksfeil', m.el));
     if (!r) return;
-    m.lukk(); velgKlasse(r.id); visKlasser();
-    if (!k) info('Klassen er laget', `<p>Gi elevene i ${esc(r.navn)} denne klassekoden. De bruker den når de registrerer seg:</p><p class="w-kode">${esc(r.kode)}</p>`, `Hei!\n\nSlik kommer du i gang med VEKTRA:\n\n1. Gå til ${adresse()}\n2. Trykk «Ny elev? Registrer deg med klassekoden»\n3. Skriv fornavnet ditt, e-posten din og klassekoden: ${r.kode}\n4. Velg et passord (minst 8 tegn)\n\nNår læreren har godkjent deg, kan du logge inn.\n\nHilsen ${meg.navn}`);
+    m.lukk(); sokData = null; velgKoe(r.id); visKlasser();
+    if (!k && !erKlasse) info('Gruppa er laget', `<p>Gi elevene i ${esc(r.navn)} denne gruppekoden. De bruker den når de registrerer seg:</p><p class="w-kode">${esc(r.kode)}</p>`, kodeMelding(r.kode));
   };
 }
 
@@ -625,27 +774,33 @@ async function visLaerere() {
   const [liste, klasser] = await Promise.all([prov(() => hent('/laerere')), hentKlasser()]);
   if (!liste) return;
   const kNavn = (id) => klasser.find(k => k.id === id)?.navn || '?';
-  const klasseCelle = (l) => l.rolle === 'admin' ? `<span class="smaa">Alle klasser</span>`
-    : `<div class="w-chips">${l.klasser.length ? l.klasser.map(id => kNavn(id)).sort((a, b) => a.localeCompare(b, 'nb')).map(n => `<span class="status st-ny">${esc(n)}</span>`).join('') : st('Ingen klasser', 'gul')}</div>`;
+  const chip = (id) => { const k = klasser.find(x => x.id === id); return `<span class="status ${k?.type === 'klasse' ? 'st-gul' : 'st-ny'}" title="${k?.type === 'klasse' ? 'Klasse (klassekart)' : 'Gruppe'}">${esc(kNavn(id))}</span>`; };
+  const klasseCelle = (l) => l.rolle === 'admin' ? `<span class="smaa">Alle grupper og klasser</span>`
+    : `<div class="w-chips">${l.klasser.length ? [...l.klasser].sort((a, b) => (klasser.find(x => x.id === a)?.type === 'klasse') - (klasser.find(x => x.id === b)?.type === 'klasse') || kNavn(a).localeCompare(kNavn(b), 'nb')).map(chip).join('') : st('Ingen tilgang', 'gul')}</div>`;
   $('#innhold').innerHTML = sidehode('Lærere', 'Bare administratoren kan lage lærerkontoer. Læreren får et midlertidig passord og må velge sitt eget første gang.',
     `<button class="btn" id="nylaerer">+ Ny lærer</button>`) +
-    `<div class="grid">${kort('Lærerkontoer', `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Rolle</th><th>Klasser</th><th>Status</th><th></th></tr></thead><tbody>
+    `<div class="grid">${kort('Lærerkontoer', `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Rolle</th><th>Tilgang</th><th>Status</th><th></th></tr></thead><tbody>
       ${liste.map(l => `<tr><td><b>${esc(l.navn)}</b></td><td>${esc(l.epost)}</td><td>${l.rolle === 'admin' ? 'Administrator' : 'Lærer'}</td>
         <td>${klasseCelle(l)}</td><td>${l.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
-        <td>${l.rolle === 'laerer' ? `<div class="w-knapper"><button class="btn sek liten" data-klasser="${l.id}">Klasser (${l.klasser.length})</button><button class="btn fare liten" data-slettlaerer="${l.id}">Slett</button><button class="btn ${l.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${l.id}" data-status="${l.status}">${l.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div>` : ''}</td></tr>`).join('')}
-    </tbody></table></div><div class="smaa" style="margin-top:10px;line-height:1.5">Du som administrator ser alltid alle klasser. En lærer ser bare klassene som er huket av for henne, og får selv tilgang til klasser hun lager.</div>`)}</div>`;
+        <td>${l.rolle === 'laerer' ? `<div class="w-knapper"><button class="btn sek liten" data-klasser="${l.id}">Tilgang (${l.klasser.length})</button><button class="btn fare liten" data-slettlaerer="${l.id}">Slett</button><button class="btn ${l.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${l.id}" data-status="${l.status}">${l.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div>` : ''}</td></tr>`).join('')}
+    </tbody></table></div><div class="smaa" style="margin-top:10px;line-height:1.5">Du som administrator ser alltid alt. En lærer ser bare gruppene og klassene som er huket av for henne, og får selv tilgang til det hun lager. ${st('Gruppe', 'ny')} gir tilgang til elevene, loggene og utstillingen. ${st('Klasse', 'gul')} gir bare klassekart.</div>`)}</div>`;
   $$('[data-slettlaerer]').forEach(b => b.onclick = async () => {
     const l = liste.find(x => x.id === b.dataset.slettlaerer);
-    if (!await bekreft(`Kontoen til <b>${esc(l.navn)}</b> slettes, og ${esc(fornavn(l.navn))} logges ut med en gang. Klasser, elever, tilbakemeldinger og utstillinger blir liggende. Dette kan ikke angres.`, { ja: 'Slett læreren', fare: true, tittel: 'Slette læreren?' })) return;
+    if (!await bekreft(`Kontoen til <b>${esc(l.navn)}</b> slettes, og ${esc(fornavn(l.navn))} logges ut med en gang. Grupper, klasser, elever, tilbakemeldinger og utstillinger blir liggende. Dette kan ikke angres.`, { ja: 'Slett læreren', fare: true, tittel: 'Slette læreren?' })) return;
     if (await prov(() => slett('/laerere/' + l.id))) { toast(`${l.navn} er slettet.`); visLaerere(); }
   });
   $$('[data-klasser]').forEach(b => b.onclick = () => {
     const l = liste.find(x => x.id === b.dataset.klasser);
     const valgt = new Set(l.klasser);
-    const m = modal(`<h2>Klasser for ${esc(l.navn)}</h2><p>Huk av klassene ${esc(fornavn(l.navn))} skal ha tilgang til. Hun ser bare disse – elever, logger, klassekart og bilder.</p>
-      ${klasser.length ? `<div class="kk-fravaer" id="lk">${[...klasser].sort((a, b) => a.navn.localeCompare(b.navn, 'nb')).map(k => `<label class="w-lov" style="font-size:14px;color:var(--text)"><input type="checkbox" value="${k.id}" ${valgt.has(k.id) ? 'checked' : ''}><span><b>${esc(k.navn)}</b> <span class="smaa">${esc(k.skolear || '')} · ${k.aktive} elever</span></span></label>`).join('')}</div>
+    const boks = (k) => `<label class="w-lov" style="font-size:14px;color:var(--text)"><input type="checkbox" value="${k.id}" ${valgt.has(k.id) ? 'checked' : ''}><span><b>${esc(k.navn)}</b> <span class="smaa">${esc(k.skolear || '')} · ${k.aktive} elever</span></span></label>`;
+    const sortert = (l) => [...l].sort((a, b) => a.navn.localeCompare(b.navn, 'nb'));
+    const g = sortert(grupperAv(klasser)), c = sortert(klasserAv(klasser));
+    const m = modal(`<h2>Tilgang for ${esc(l.navn)}</h2><p>Huk av det ${esc(fornavn(l.navn))} skal ha tilgang til.</p>
+      ${klasser.length ? `<div id="lk">
+        <div class="av-skille">Grupper <span class="smaa">– elever, logger, utstilling, klassekart og bilder</span></div><div class="kk-fravaer">${g.map(boks).join('') || '<div class="smaa">Ingen grupper.</div>'}</div>
+        <div class="av-skille">Klasser <span class="smaa">– bare klassekart og makkerpar</span></div><div class="kk-fravaer">${c.map(boks).join('') || '<div class="smaa">Ingen klasser.</div>'}</div></div>
         <div class="w-knapper" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn sek liten" data-alle>Alle</button><button type="button" class="btn sek liten" data-ingen>Ingen</button></div>`
-        : '<div class="tom">Ingen klasser ennå.</div>'}
+        : '<div class="tom">Ingen grupper eller klasser ennå.</div>'}
       <div class="laasfeil" id="lkfeil"></div><div class="knapper"><button class="btn sek" data-avbryt>Avbryt</button><button class="btn" data-lagre>Lagre</button></div>`);
     $('[data-avbryt]', m.el).onclick = m.lukk;
     const alle = $('[data-alle]', m.el), ingen = $('[data-ingen]', m.el);
@@ -653,7 +808,7 @@ async function visLaerere() {
     if (ingen) ingen.onclick = () => $$('#lk input', m.el).forEach(i => i.checked = false);
     $('[data-lagre]', m.el).onclick = async () => {
       const ny = $$('#lk input', m.el).filter(i => i.checked).map(i => i.value);
-      if (await prov(() => put(`/laerere/${l.id}/klasser`, { klasser: ny }), $('#lkfeil', m.el))) { m.lukk(); toast(`${fornavn(l.navn)} har nå tilgang til ${ny.length} ${ny.length === 1 ? 'klasse' : 'klasser'}.`); visLaerere(); }
+      if (await prov(() => put(`/laerere/${l.id}/klasser`, { klasser: ny }), $('#lkfeil', m.el))) { m.lukk(); toast(`${fornavn(l.navn)} har nå tilgang til ${ny.length === 1 ? '1 gruppe eller klasse' : ny.length + ' grupper og klasser'}.`); visLaerere(); }
     };
   });
   $('#nylaerer').onclick = () => {
@@ -664,7 +819,7 @@ async function visLaerere() {
     $('#nl', m.el).onsubmit = async e => {
       e.preventDefault(); const f = e.target;
       const r = await prov(() => post('/laerere', { navn: f.navn.value, epost: f.epost.value }), $('#nlfeil', m.el));
-      if (r) { m.lukk(); visLaerere(); info('Læreren er laget', `<p>Gi ${esc(r.bruker.navn)} dette midlertidige passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Passordet må byttes ved første innlogging. Husk å gi læreren tilgang til klasser med knappen «Klasser».</p>`,
+      if (r) { m.lukk(); visLaerere(); info('Læreren er laget', `<p>Gi ${esc(r.bruker.navn)} dette midlertidige passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Passordet må byttes ved første innlogging. Husk å gi læreren tilgang til grupper og klasser med knappen «Tilgang».</p>`,
         `Hei ${fornavn(r.bruker.navn)}!\n\nDu har fått en lærerkonto i VEKTRA.\n\nAdresse: ${adresse()}\nE-post: ${r.bruker.epost}\nMidlertidig passord: ${r.midlertidigPassord}\n\nDu velger ditt eget passord første gang du logger inn.\n\nHilsen ${meg.navn}`); }
     };
   };
@@ -816,7 +971,7 @@ function visKonto() {
   $('#innhold').innerHTML = sidehode('Min konto') + `<div class="grid">` +
     kort('Konto', `<table><tbody><tr><td>Navn</td><td><b>${esc(meg.navn)}</b></td></tr><tr><td>E-post</td><td><b>${esc(meg.epost)}</b></td></tr>
       <tr><td>Rolle</td><td><b>${meg.rolle === 'elev' ? 'Elev' : meg.rolle === 'admin' ? 'Lærer · administrator' : 'Lærer'}</b></td></tr>
-      ${minKlasse ? `<tr><td>Klasse</td><td><b>${esc(minKlasse.navn)}</b></td></tr>` : ''}</tbody></table>
+      ${minKlasse ? `<tr><td>Gruppe</td><td><b>${esc(minKlasse.navn)}</b></td></tr>` : ''}${meg.rolle === 'elev' ? `<tr><td>Klasse</td><td><b>${esc(minStamklasse?.navn || 'Ikke valgt – spør læreren')}</b></td></tr>` : ''}</tbody></table>
       <div class="w-knapper" style="margin-top:14px;justify-content:flex-start"><button class="btn sek" id="byttpw">Bytt passord</button><button class="btn sek" id="ut2">Logg ut</button></div>`, 's6') +
     (meg.rolle === 'elev' ? kort('Utstilling', `<label class="w-lov" style="font-size:13px"><input type="checkbox" id="utststd" ${meg.utstStandard ? 'checked' : ''}>
       <span>Kryss av «Kan brukes i utstilling» av seg selv på nye bilder og videoer</span></label>
@@ -839,5 +994,5 @@ function visKonto() {
 }
 
 /* ============ Start ============ */
-window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (meg && SIDER[h] && SIDER[h].vis() && h !== aktiv) { aktiv = h; tegnMeny(); visSide(); } });
+window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (meg && SIDER[h] && SIDER[h].vis() && h !== aktiv) gaaTil(h); });
 startApp();

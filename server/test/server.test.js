@@ -468,3 +468,38 @@ test('admin sletter elevinnhold enkeltvis, og elev med beholdte logger blir «ti
   assert.equal((await admin.get(`/api/elever?klasse=${klasse.id}&tidligere=1`)).data.length, 0);
   assert.equal((await admin.get(`/api/media/${b1}`)).status, 404);
 });
+
+test('grupper og klasser: eleven velger klasse ved registrering, klassekart for klasse, gruppe må være tom før sletting', async () => {
+  const g = (await admin.post('/api/klasser', { navn: 'Gruppe Test' })).data;
+  assert.equal(g.type, 'gruppe'); assert.ok(g.kode);
+  const k1 = (await admin.post('/api/klasser', { navn: '1BAA', type: 'klasse' })).data;
+  const k2 = (await admin.post('/api/klasser', { navn: '1BAB', type: 'klasse' })).data;
+  assert.equal(k1.type, 'klasse'); assert.equal(k1.kode, null);
+  assert.equal((await admin.post(`/api/klasser/${k1.id}/ny-kode`)).status, 400);
+  // registrering: oppslag på kode gir klasselista
+  const f = klient();
+  assert.equal((await f.get('/api/registrering/klasser?kode=FEIL99')).status, 404);
+  const liste = (await f.get('/api/registrering/klasser?kode=' + g.kode)).data;
+  assert.equal(liste.gruppe, 'Gruppe Test');
+  assert.deepEqual(liste.klasser.map(k => k.navn), ['1BAA', '1BAB']);
+  assert.equal((await f.post('/api/registrer', { navn: 'Gruppeelev', epost: 'gruppe@test.no', klassekode: g.kode, passord: 'passord-123', stamklasseId: g.id })).status, 400);  // gruppe er ikke klasse
+  assert.equal((await f.post('/api/registrer', { navn: 'Gruppeelev', epost: 'gruppe@test.no', klassekode: g.kode, passord: 'passord-123', stamklasseId: k1.id })).status, 200);
+  const e = (await admin.get(`/api/elever?klasse=${g.id}&status=venter`)).data[0];
+  assert.equal(e.stamklasseId, k1.id); assert.equal(e.klasseId, g.id);
+  assert.equal((await admin.post(`/api/elever/${e.id}/godkjenn`, {})).status, 200);
+  // elevlista for klassen (stamklasse) viser eleven
+  assert.deepEqual((await admin.get(`/api/elever?klasse=${k1.id}`)).data.map(x => x.id), [e.id]);
+  assert.equal((await admin.get('/api/klasser')).data.find(x => x.id === k1.id).aktive, 1);
+  // flytt klasse; gruppe kan ikke settes til en klasse
+  assert.equal((await admin.patch(`/api/elever/${e.id}`, { stamklasseId: k2.id })).data.stamklasseId, k2.id);
+  assert.equal((await admin.patch(`/api/elever/${e.id}`, { klasseId: k1.id })).status, 400);
+  // klassekart for klassen
+  const rom = (await admin.post('/api/rom', { navn: 'Rom K', data: { rader: 2, kolonner: 2 } })).data;
+  const o = (await admin.post('/api/oppsett', { klasseId: k2.id, romId: rom.id, navn: 'A' })).data;
+  const lagret = (await admin.put('/api/oppsett/' + o.id, { plasser: { '0-0': e.id }, laste: [] })).data;
+  assert.equal(lagret.plasser['0-0'], e.id);
+  // sletting
+  assert.equal((await admin.del('/api/klasser/' + g.id)).status, 409);
+  assert.equal((await admin.del('/api/klasser/' + k2.id)).status, 200);
+  assert.equal((await admin.get(`/api/elever?klasse=${g.id}`)).data[0].stamklasseId, null);
+});

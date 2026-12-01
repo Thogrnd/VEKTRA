@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 6;
+const SKJEMA_VERSJON = 7;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -152,6 +152,12 @@ function apneDb(dataMappe) {
   if (!fantesFor) db.exec("INSERT OR IGNORE INTO laerer_klasser (laerer_id, klasse_id) SELECT b.id, k.id FROM brukere b, klasser k WHERE b.rolle = 'laerer'");
   // --- versjon 6: tidligere elever (kontoen er slettet, men noe av innholdet er tatt vare på) ---
   if (!kolonner('brukere').includes('arkivert')) db.exec('ALTER TABLE brukere ADD COLUMN arkivert INTEGER NOT NULL DEFAULT 0; ALTER TABLE brukere ADD COLUMN arkivert_tid TEXT;');
+  // --- versjon 7: grupper og klasser ---
+  // Tabellen «klasser» har både grupper (type 'gruppe': dem dere jobber i, med kode for registrering)
+  // og klasser (type 'klasse': stamklassen, brukes bare i klassekart). Hver elev har én gruppe (klasse_id)
+  // og én klasse (stamklasse_id). Det som fantes fra før, blir grupper.
+  if (!kolonner('klasser').includes('type')) db.exec("ALTER TABLE klasser ADD COLUMN type TEXT NOT NULL DEFAULT 'gruppe';");
+  if (!kolonner('brukere').includes('stamklasse_id')) db.exec('ALTER TABLE brukere ADD COLUMN stamklasse_id TEXT REFERENCES klasser(id) ON DELETE SET NULL;');
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }
