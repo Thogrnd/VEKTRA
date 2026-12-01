@@ -157,7 +157,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       try { github = await hentGithub(kjorer?.sha); githubMellomlager = { tid: naa, sha: kjorer?.sha || '', svar: github }; }
       catch (e) { githubFeil = 'Fikk ikke sjekket GitHub akkurat nå. Prøv igjen om litt.'; }
     }
-    return { kjorer, status, forrige: lesJsonFil('forrige.json'), venter: fs.existsSync(path.join(dataMappe, 'oppdater-na')), github, githubFeil };
+    return { versjon: VERSJON, kjorer, status, forrige: lesJsonFil('forrige.json'), venter: fs.existsSync(path.join(dataMappe, 'oppdater-na')), github, githubFeil };
   });
   rute('POST', '/api/admin/oppdatering', async ({ req, meg }) => {
     krevAdmin(meg);
@@ -637,6 +637,15 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     db.prepare("INSERT INTO brukere (id, rolle, navn, epost, passord, status, bytt_passord, opprettet) VALUES (?, 'laerer', ?, ?, ?, 'aktiv', 1, ?)")
       .run(id, navn, epost, A.hashPassord(passord), A.naa());
     return { bruker: brukerUt(db.prepare('SELECT * FROM brukere WHERE id = ?').get(id)), midlertidigPassord: passord };
+  });
+
+  // Slett en lærerkonto. Klasser, elever, tilbakemeldinger og utstillinger blir liggende.
+  rute('DELETE', '/api/laerere/:id', ({ meg, p }) => {
+    krevAdmin(meg);
+    const l = db.prepare("SELECT * FROM brukere WHERE id = ? AND rolle = 'laerer'").get(p.id) || feil(404, 'Fant ikke læreren.');
+    A.slettAlleOkter(db, l.id);
+    db.prepare('DELETE FROM brukere WHERE id = ?').run(l.id);   // tilgang til klasser og økter slettes automatisk
+    return { ok: true };
   });
 
   rute('PATCH', '/api/laerere/:id', async ({ req, meg, p }) => {

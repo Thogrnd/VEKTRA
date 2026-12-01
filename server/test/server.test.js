@@ -403,3 +403,20 @@ test('lærer uten tilgang til klassen kommer ikke til elever, logger, bilder ell
   assert.equal(await sjekk('GET', `/api/media/${bilde}`), 200);
   assert.equal(await sjekk('GET', `/api/klasser/${klasse.id}/regler`), 200);
 });
+
+test('admin kan slette en lærer; klasser og tilbakemeldinger blir liggende', async () => {
+  const l = (await admin.post('/api/laerere', { navn: 'Testlærer', epost: 'testlaerer@test.no' })).data;
+  const t = klient(); await t.post('/api/logginn', { epost: 'testlaerer@test.no', passord: l.midlertidigPassord });
+  const kari = klient(); await kari.post('/api/logginn', { epost: 'kari@test.no', passord: 'karis-passord' });
+  assert.equal((await kari.del(`/api/laerere/${l.bruker.id}`)).status, 403);
+  const adminId = (await admin.get('/api/meg')).data.bruker.id;
+  assert.equal((await admin.del(`/api/laerere/${adminId}`)).status, 404);          // admin kan ikke slettes
+  const antallKlasser = (await admin.get('/api/klasser')).data.length;
+  assert.equal((await admin.del(`/api/laerere/${l.bruker.id}`)).status, 200);
+  assert.equal((await t.get('/api/meg')).status, 401);                               // logget ut
+  assert.equal((await t.post('/api/logginn', { epost: 'testlaerer@test.no', passord: l.midlertidigPassord })).status, 401);
+  assert.equal((await admin.get('/api/laerere')).data.some(x => x.id === l.bruker.id), false);
+  assert.equal((await admin.get('/api/klasser')).data.length, antallKlasser);
+  const tb = (await elev1.get('/api/logger')).data.find(x => x.id === logg1.id).tilbakemelding;
+  assert.equal(tb.avNavn, 'Thomas');
+});

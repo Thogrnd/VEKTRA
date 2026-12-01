@@ -613,8 +613,13 @@ async function visLaerere() {
     `<div class="grid">${kort('Lærerkontoer', `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Rolle</th><th>Klasser</th><th>Status</th><th></th></tr></thead><tbody>
       ${liste.map(l => `<tr><td><b>${esc(l.navn)}</b></td><td>${esc(l.epost)}</td><td>${l.rolle === 'admin' ? 'Administrator' : 'Lærer'}</td>
         <td>${klasseCelle(l)}</td><td>${l.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
-        <td>${l.rolle === 'laerer' ? `<div class="w-knapper"><button class="btn sek liten" data-klasser="${l.id}">Klasser (${l.klasser.length})</button><button class="btn ${l.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${l.id}" data-status="${l.status}">${l.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div>` : ''}</td></tr>`).join('')}
+        <td>${l.rolle === 'laerer' ? `<div class="w-knapper"><button class="btn sek liten" data-klasser="${l.id}">Klasser (${l.klasser.length})</button><button class="btn fare liten" data-slettlaerer="${l.id}">Slett</button><button class="btn ${l.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${l.id}" data-status="${l.status}">${l.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div>` : ''}</td></tr>`).join('')}
     </tbody></table></div><div class="smaa" style="margin-top:10px;line-height:1.5">Du som administrator ser alltid alle klasser. En lærer ser bare klassene som er huket av for henne, og får selv tilgang til klasser hun lager.</div>`)}</div>`;
+  $$('[data-slettlaerer]').forEach(b => b.onclick = async () => {
+    const l = liste.find(x => x.id === b.dataset.slettlaerer);
+    if (!await bekreft(`Kontoen til <b>${esc(l.navn)}</b> slettes, og ${esc(fornavn(l.navn))} logges ut med en gang. Klasser, elever, tilbakemeldinger og utstillinger blir liggende. Dette kan ikke angres.`, { ja: 'Slett læreren', fare: true, tittel: 'Slette læreren?' })) return;
+    if (await prov(() => slett('/laerere/' + l.id))) { toast(`${l.navn} er slettet.`); visLaerere(); }
+  });
   $$('[data-klasser]').forEach(b => b.onclick = () => {
     const l = liste.find(x => x.id === b.dataset.klasser);
     const valgt = new Set(l.klasser);
@@ -713,7 +718,7 @@ async function visOppdateringer() {
   $('#innhold').innerHTML = sidehode('Oppdateringer', 'Hent nye versjoner av VEKTRA fra GitHub til serveren. Dataene (kontoer, logger, bilder) blir liggende.',
     `<button class="btn sek" id="sjekk">Sjekk på nytt</button>`) + `<div class="grid">` +
     kort('Versjon på serveren', (k ? `<div class="stor" style="font-size:22px">${esc(k.melding)}</div>
-      <div class="smaa" style="margin-top:6px">Versjon ${esc(k.sha.slice(0, 7))} · lagt ut ${tidTekst(k.dato)}</div>${statusHtml}`
+      <div class="smaa" style="margin-top:6px">VEKTRA <b>${esc(r.versjon || '')}</b> · bygg ${esc(k.sha.slice(0, 7))} · lagt ut ${tidTekst(k.dato)}</div>${statusHtml}`
       : `<div class="tom">Ukjent versjon. Kjør installasjonsskriptet på nytt én gang, så vises den her.</div>${statusHtml}`) +
       (r.forrige?.sha ? `<div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)"><div class="smaa">Forrige versjon: <b>${esc(r.forrige.melding || r.forrige.sha.slice(0, 7))}</b></div>
         <div class="w-knapper" style="justify-content:flex-start;margin-top:8px"><button class="btn sek liten" id="tilbake" ${r.venter ? 'disabled' : ''}>↶ Gå tilbake til forrige versjon</button></div>
