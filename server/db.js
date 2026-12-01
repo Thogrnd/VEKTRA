@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 5;
+const SKJEMA_VERSJON = 6;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -150,6 +150,8 @@ function apneDb(dataMappe) {
   `);
   // lærere som fantes før dette ble innført, beholder tilgang til alle klasser (ingen blir stengt ute)
   if (!fantesFor) db.exec("INSERT OR IGNORE INTO laerer_klasser (laerer_id, klasse_id) SELECT b.id, k.id FROM brukere b, klasser k WHERE b.rolle = 'laerer'");
+  // --- versjon 6: tidligere elever (kontoen er slettet, men noe av innholdet er tatt vare på) ---
+  if (!kolonner('brukere').includes('arkivert')) db.exec('ALTER TABLE brukere ADD COLUMN arkivert INTEGER NOT NULL DEFAULT 0; ALTER TABLE brukere ADD COLUMN arkivert_tid TEXT;');
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }

@@ -284,14 +284,14 @@ async function settLov(fil, verdi, boks) {
 function kobleLov(rot = document, etter) {
   $$('[data-lovfil]', rot).forEach(b => b.onchange = async () => { if (await settLov(b.dataset.lovfil, b.checked, b) && etter) etter(b.dataset.lovfil, b.checked); });
 }
-function mediaHtml(l, { lov = false } = {}) {
+function mediaHtml(l, { lov = false, slett = false } = {}) {
   if (!l.media?.length) return '';
-  return `<div class="lg-galleri">${l.media.map(m => `<div class="lg-mediaboks"><div class="lg-media">${m.type === 'video'
+  return `<div class="lg-galleri">${l.media.map(m => `<div class="lg-mediaboks"><div class="lg-media">${slett ? `<button class="lg-fjern" data-slettmedia="${esc(m.fil)}" title="Slett ${m.type === 'video' ? 'videoen' : 'bildet'} (admin)">×</button>` : ''}${m.type === 'video'
     ? `<video src="${mediaUrl(m.fil)}" controls preload="metadata" playsinline></video>`
     : `<a href="${mediaUrl(m.fil)}" target="_blank" rel="noopener"><img src="${mediaUrl(m.fil)}" alt="${esc(m.navn || 'Bilde')}" loading="lazy"></a>`}</div>
     ${m.navn ? `<div class="smaa" style="margin-top:4px">${esc(m.navn)}</div>` : ''}${lov ? lovHtml(m) : m.utstilling ? `<div style="margin-top:4px">${st('Kan brukes i utstilling', 'ny')}</div>` : ''}</div>`).join('')}</div>`;
 }
-function loggKort(l, { laerer = false } = {}) {
+function loggKort(l, { laerer = false, admin = false } = {}) {
   const status = l.status === 'utkast' ? st('Utkast', 'pa') : l.levert ? (l.tilbakemelding ? st('Tilbakemelding', 'ny') : st('Levert', 'ok')) : st('Ikke levert', 'gul');
   const vurd = l.vurdering ? `<div class="lg-vurdering status st-${LG_VURD_KL[l.vurdering - 1]}" title="${esc(LG_VURDERING[l.vurdering - 1])}"><b style="font-size:18px">${l.vurdering}</b><span class="smaa">/6</span></div>` : '';
   const refl = [['Bra', l.bra, 'lg-g'], ['Vanskelig', l.vanskelig, 'lg-o'], ['Neste gang', l.neste, 'lg-b']].filter(x => x[1])
@@ -299,9 +299,9 @@ function loggKort(l, { laerer = false } = {}) {
   return `<div class="lg-kort ${l.status === 'utkast' ? 'utkast' : ''}" data-logg="${l.id}">
     <div class="lg-kortHode"><div><div class="lg-dato">${laerer ? `${esc(l.elevNavn)} · ` : ''}${dagNavn(l.dato)}</div>
       <div class="smaa">${[l.okt, l.timer !== '' && l.timer != null ? `${tall(+l.timer)} timer` : '', l.levert ? `levert ${visDato(l.levert)}` : ''].filter(Boolean).map(esc).join(' · ')}</div></div>
-      <div class="lg-kortHoyre">${status}${vurd}${!laerer && !l.levert ? `<button class="btn sek liten" data-rediger="${l.id}">Rediger</button>` : ''}</div></div>
+      <div class="lg-kortHoyre">${status}${vurd}${!laerer && !l.levert ? `<button class="btn sek liten" data-rediger="${l.id}">Rediger</button>` : ''}${admin ? `<button class="btn fare liten" data-slettlogg="${l.id}">Slett logg</button>` : ''}</div></div>
     ${l.gjort ? `<div class="lg-gjort">${esc(l.gjort)}</div>` : ''}
-    ${mediaHtml(l, { lov: !laerer })}
+    ${mediaHtml(l, { lov: !laerer, slett: admin })}
     ${refl ? `<div style="margin-top:10px">${refl}</div>` : ''}
     ${l.kompmal ? `<div class="smaa" style="margin-top:8px">Kompetansemål: ${esc(storForbokstav(l.kompmal))}</div>` : ''}
     ${laerer ? `<div class="lg-tilbake rediger"><div class="smaa">Tilbakemelding til eleven${l.tilbakemelding?.dato ? ` · sist endret ${visDato(l.tilbakemelding.dato)}` : ''}</div>
@@ -491,13 +491,25 @@ const dagerTil = (s) => s ? Math.round((new Date(s) - new Date(idag())) / 864000
 
 async function visElevLogger(elevId) {
   const logger = await prov(() => hent('/logger?elev=' + encodeURIComponent(elevId))) || [];
-  const elever = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || [];
+  const elever = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse) + (meg.rolle === 'admin' ? '&tidligere=med' : ''))) || [];
   const elev = elever.find(e => e.id === elevId);
+  const erAdmin = meg.rolle === 'admin';
   const navn = elev?.navn || logger[0]?.elevNavn || 'Elev';
   $('#innhold').innerHTML = (elev?.bilde ? `<div class="w-elevtopp">${elevAvatar(elev, 64)}</div>` : '') + sidehode(`Loggbok – ${navn}`, 'Her ser du loggene eleven har levert. Skriv en tilbakemelding og trykk «Lagre tilbakemelding».',
-    `<button class="btn sek" id="tilbake">‹ Tilbake til oversikten</button>`) +
-    (logger.length ? logger.map(l => loggKort(l, { laerer: true })).join('') : '<div class="tom">Eleven har ikke levert noen logger ennå.</div>');
-  $('#tilbake').onclick = () => visOversikt();
+    `<button class="btn sek" id="tilbake">‹ Tilbake</button>${erAdmin && elev ? `<button class="btn fare" id="slettelev">Slett …</button>` : ''}`) +
+    (elev?.arkivert ? `<div class="ut-testmodus" style="margin-bottom:14px">Tidligere elev: kontoen er slettet, men loggene er tatt vare på.</div>` : '') +
+    (logger.length ? logger.map(l => loggKort(l, { laerer: true, admin: erAdmin })).join('') : '<div class="tom">Eleven har ikke levert noen logger ennå.</div>');
+  $('#tilbake').onclick = () => elev?.arkivert ? (aktiv = 'klasser', location.hash = 'klasser', tegnMeny(), visKlasser()) : visOversikt();
+  const se = $('#slettelev'); if (se) se.onclick = () => slettElevDialog(elev, () => visElevLogger(elevId), () => { aktiv = 'klasser'; location.hash = 'klasser'; tegnMeny(); visKlasser(); });
+  $$('[data-slettlogg]').forEach(b => b.onclick = async () => {
+    if (!await bekreft('Loggen slettes, med bildene og videoene i den. Er noe av det med i en utstilling, forsvinner det derfra også. Dette kan ikke angres.', { ja: 'Slett loggen', fare: true, tittel: 'Slette loggen?' })) return;
+    if (await prov(() => slett('/admin/logger/' + b.dataset.slettlogg))) { toast('Loggen er slettet.'); visElevLogger(elevId); }
+  });
+  $$('[data-slettmedia]').forEach(b => b.onclick = async (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (!await bekreft('Bildet eller videoen slettes fra loggen (og fra utstillinger). Dette kan ikke angres.', { ja: 'Slett', fare: true, tittel: 'Slette?' })) return;
+    if (await prov(() => slett('/admin/media/' + encodeURIComponent(b.dataset.slettmedia)))) { toast('Slettet.'); visElevLogger(elevId); }
+  });
   $$('[data-lagretilbake]').forEach(b => b.onclick = async () => {
     const id = b.dataset.lagretilbake;
     const r = await prov(() => put(`/logger/${id}/tilbakemelding`, { tekst: $(`[data-tilbake="${id}"]`).value }));
@@ -519,6 +531,7 @@ async function visKlasser() {
   const k = klasser.find(x => x.id === valgtKlasse);
   const alle = await prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))) || [];
   const venter = alle.filter(e => e.status === 'venter');
+  const tidligere = meg.rolle === 'admin' ? (await prov(() => hent(`/elever?klasse=${encodeURIComponent(valgtKlasse)}&tidligere=1`)) || []) : [];
   const elever = alle.filter(e => e.status !== 'venter');
 
   $('#innhold').innerHTML = sidehode('Klasser og elever', 'Elevene registrerer seg selv med klassekoden. Du godkjenner dem her før de kan logge inn.',
@@ -538,13 +551,19 @@ async function visKlasser() {
     kort(`Elever i ${esc(k.navn)}`, elever.length ? `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Status</th><th>Flytt til klasse</th><th></th></tr></thead><tbody>
       ${elever.map(e => `<tr><td><div class="w-elevnavn">${elevAvatar(e, 34)}<b>${esc(e.navn)}</b></div></td><td>${esc(e.epost)}</td><td>${e.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
         <td><select class="klassevelger" data-flytt="${e.id}">${klasseValg(e.klasseId)}</select></td>
-        <td><div class="w-knapper"><button class="btn sek liten" data-bilde="${e.id}">${e.bilde ? 'Bytt bilde' : '+ Bilde'}</button><button class="btn sek liten" data-nullstill="${e.id}">Nytt passord</button>
+        <td><div class="w-knapper"><button class="btn sek liten" data-bilde="${e.id}">${e.bilde ? 'Bytt bilde' : '+ Bilde'}</button><button class="btn sek liten" data-nullstill="${e.id}">Nytt passord</button>${meg.rolle === 'admin' ? `<button class="btn fare liten" data-slettelev="${e.id}">Slett …</button>` : ''}
           <button class="btn ${e.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${e.id}" data-status="${e.status}">${e.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div></td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i denne klassen ennå.</div>', 's12') + `</div>`;
+      </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i denne klassen ennå.</div>', 's12') +
+    (tidligere.length ? kort(`Tidligere elever i ${esc(k.navn)} <span class="smaa">(bare du ser dette)</span>`, `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>Konto slettet</th><th></th></tr></thead><tbody>
+      ${tidligere.map(e => `<tr><td><div class="w-elevnavn">${elevAvatar(e, 30)}<b>${esc(e.navn)}</b></div></td><td>${st('Kontoen er slettet', 'gul')}</td>
+        <td><div class="w-knapper"><button class="btn sek liten" data-tlogger="${e.id}">Se logger</button><button class="btn fare liten" data-slettelev="${e.id}">Slett …</button></div></td></tr>`).join('')}
+      </tbody></table></div><div class="smaa" style="margin-top:8px">Innholdet du valgte å ta vare på da kontoen ble slettet. Slett det når det ikke trengs lenger.</div>`, 's12') : '') + `</div>`;
 
   $('#nyklasse').onclick = () => klasseSkjema();
   $('#velgklasse').addEventListener('change', e => { velgKlasse(e.target.value); visKlasser(); });
   $$('[data-bilde]').forEach(b => b.onclick = () => elevbildeDialog(elever.find(e => e.id === b.dataset.bilde), visKlasser));
+  $$('[data-slettelev]').forEach(b => b.onclick = () => slettElevDialog([...elever, ...tidligere].find(e => e.id === b.dataset.slettelev), visKlasser, visKlasser));
+  $$('[data-tlogger]').forEach(b => b.onclick = () => visElevLogger(b.dataset.tlogger));
   const oppdater = async () => { await tegnMeny(); visKlasser(); };
   $$('[data-godkjenn]').forEach(b => b.onclick = async () => {
     const id = b.dataset.godkjenn;
@@ -652,6 +671,42 @@ async function visLaerere() {
   $$('[data-steng]').forEach(b => b.onclick = async () => {
     if (await prov(() => patch(`/laerere/${b.dataset.steng}`, { status: b.dataset.status === 'aktiv' ? 'stengt' : 'aktiv' }))) visLaerere();
   });
+}
+
+/* ============ Slett elev / elevinnhold (bare admin) ============ */
+async function slettElevDialog(e, etterDel, etterAlt) {
+  const inn = await prov(() => hent(`/admin/elever/${e.id}/innhold`));
+  if (!inn) return;
+  const tidligere = !!e.arkivert;
+  const valg = (navn, tittel, tekst, tom) => `<label class="w-lov sl-valg ${tom ? 'tom' : ''}" style="font-size:14px;color:var(--text)"><input type="checkbox" data-sl="${navn}" ${tom ? 'disabled' : ''}>
+    <span><b>${tittel}</b><br><span class="smaa">${tekst}</span></span></label>`;
+  const m = modal(`<h2>Slett ${tidligere ? 'innhold fra tidligere elev' : 'elev eller innhold'}: ${esc(e.navn)}</h2>
+    <p>Huk av det som skal slettes. Det du ikke huker av, blir tatt vare på.</p>
+    <div class="sl-liste">
+      ${valg('logger', `Logger (${inn.logger})`, `${inn.leverte} levert · ${inn.bilder} bilder og ${inn.videoer} videoer${inn.bytes ? ` (${storrelse(inn.bytes)})` : ''}. Fjernes også fra utstillinger.`, !inn.logger && !inn.bilder && !inn.videoer)}
+      ${valg('elevbilde', 'Elevbildet', inn.elevbilde ? 'Bildet du har lastet opp av eleven.' : 'Eleven har ikke bilde.', !inn.elevbilde)}
+      ${tidligere ? '' : valg('konto', 'Kontoen', 'Eleven logges ut og kan ikke logge inn igjen. Beholder du logger, flyttes eleven til «Tidligere elever».', false)}
+      <div class="smaa sl-kommer">Avvik, risikovurderinger og verktøyopplæring kommer her når de modulene er flyttet til nettversjonen.</div>
+    </div>
+    <div class="smaa" style="margin-top:10px;line-height:1.5">Det som slettes, ligger fortsatt i sikkerhetskopiene til de rulleres bort (7 dager på serveren, 90 dager på USB-disken).</div>
+    <div class="laasfeil" id="slfeil"></div>
+    <div class="knapper"><button class="btn sek" data-avbryt>Avbryt</button><button class="btn fare" data-slett disabled>Slett valgte</button></div>`);
+  const knapp = $('[data-slett]', m.el);
+  const valgt = () => Object.fromEntries($$('[data-sl]', m.el).map(i => [i.dataset.sl, i.checked]));
+  $$('[data-sl]', m.el).forEach(i => i.onchange = () => { knapp.disabled = !Object.values(valgt()).some(Boolean); });
+  $('[data-avbryt]', m.el).onclick = m.lukk;
+  knapp.onclick = async () => {
+    const v = valgt();
+    if (tidligere) v.konto = true;   // tidligere elev: blir helt borte når alt er slettet
+    const deler = [v.logger && 'loggene', v.elevbilde && 'elevbildet', v.konto && !tidligere && 'kontoen'].filter(Boolean);
+    m.lukk();
+    if (!await bekreft(`Du sletter ${deler.join(', ').replace(/, ([^,]*)$/, ' og $1') || 'det valgte'} for <b>${esc(e.navn)}</b>. Dette kan ikke angres.`, { ja: 'Slett', fare: true, tittel: 'Er du helt sikker?' })) return;
+    const r = await prov(() => post(`/admin/elever/${e.id}/slett`, v));
+    if (!r) return;
+    if (r.slettet.includes('konto')) { toast(`${e.navn} er slettet helt.`); etterAlt?.(); }
+    else if (r.slettet.includes('konto-tidligere')) { toast(`Kontoen er slettet. ${e.navn} står under «Tidligere elever» med det som ble tatt vare på.`); etterAlt?.(); }
+    else { toast('Det valgte er slettet.'); etterDel?.(); }
+  };
 }
 
 /* ============ Elevbilde (lærer laster opp, med samtykke) ============ */

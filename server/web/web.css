@@ -214,3 +214,10 @@ body{background-attachment:fixed}
 .w-bildevalg .kk-ava{box-shadow:0 0 0 3px var(--card2),0 0 0 5px rgba(163,92,255,.5)}
 @media print{#kk-utskrift .kk-ava{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 .w-chips{display:flex;flex-wrap:wrap;gap:4px}
+
+/* Slett elev */
+.sl-liste{display:grid;gap:10px}
+.sl-valg{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--felt)}
+.sl-valg.tom{opacity:.5}
+.sl-kommer{padding:4px 2px}
+.lg-media .lg-fjern{z-index:2}

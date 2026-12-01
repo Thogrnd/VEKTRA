@@ -420,3 +420,51 @@ test('admin kan slette en lærer; klasser og tilbakemeldinger blir liggende', as
   const tb = (await elev1.get('/api/logger')).data.find(x => x.id === logg1.id).tilbakemelding;
   assert.equal(tb.avNavn, 'Thomas');
 });
+
+test('admin sletter elevinnhold enkeltvis, og elev med beholdte logger blir «tidligere elev»', async () => {
+  // ny elev med to leverte logger, et bilde og et elevbilde
+  await admin.patch(`/api/klasser/${klasse.id}`, { kodeAktiv: true });
+  const kode = (await admin.get('/api/klasser')).data.find(x => x.id === klasse.id).kode;
+  const e4 = klient();
+  await e4.post('/api/registrer', { navn: 'Testelev4', epost: 'e4@test.no', passord: 'passord-4', klassekode: kode });
+  const id4 = (await admin.get('/api/elever?status=venter')).data.find(e => e.navn === 'Testelev4').id;
+  await admin.post(`/api/elever/${id4}/godkjenn`);
+  await e4.post('/api/logginn', { epost: 'e4@test.no', passord: 'passord-4' });
+  const png = Uint8Array.from([137, 80, 78, 71, 1, 2]);
+  const b1 = (await e4.kall('POST', '/api/media', png, { 'content-type': 'image/png' })).data.fil;
+  const b2 = (await e4.kall('POST', '/api/media', png, { 'content-type': 'image/png' })).data.fil;
+  const l1 = (await e4.post('/api/logger', { status: 'ferdig', gjort: 'A', vurdering: 3, media: [{ fil: b1 }, { fil: b2 }] })).data;
+  const l2 = (await e4.post('/api/logger', { status: 'ferdig', gjort: 'B', vurdering: 4 })).data;
+  await e4.post('/api/logger/lever');
+  await admin.kall('POST', `/api/elever/${id4}/bilde`, Uint8Array.from([0xff, 0xd8, 0xff]), { 'content-type': 'image/jpeg', 'x-samtykke': 'ja' });
+  const kari = klient(); await kari.post('/api/logginn', { epost: 'kari@test.no', passord: 'karis-passord' });
+  // bare admin
+  assert.equal((await kari.get(`/api/admin/elever/${id4}/innhold`)).status, 403);
+  assert.equal((await kari.post(`/api/admin/elever/${id4}/slett`, { konto: true })).status, 403);
+  assert.equal((await kari.del(`/api/admin/logger/${l2.id}`)).status, 403);
+  const inn = (await admin.get(`/api/admin/elever/${id4}/innhold`)).data;
+  assert.equal(inn.logger, 2); assert.equal(inn.bilder, 2); assert.equal(inn.elevbilde, true);
+  // enkeltvis: ett bilde fra loggen, og én hel logg
+  assert.equal((await admin.del(`/api/admin/media/${b2}`)).status, 200);
+  assert.equal((await e4.get('/api/logger')).data.find(x => x.id === l1.id).media.length, 1);
+  assert.equal((await admin.get(`/api/media/${b2}`)).status, 404);
+  assert.equal((await admin.del(`/api/admin/logger/${l2.id}`)).status, 200);
+  assert.equal((await e4.get('/api/logger')).data.length, 1);
+  // slett konto og elevbilde, men behold loggen → tidligere elev
+  const r = (await admin.post(`/api/admin/elever/${id4}/slett`, { konto: true, elevbilde: true })).data;
+  assert.deepEqual(r.slettet, ['elevbilde', 'konto-tidligere']);
+  assert.equal((await e4.get('/api/meg')).status, 401);
+  assert.equal((await e4.post('/api/logginn', { epost: 'e4@test.no', passord: 'passord-4' })).status, 401);
+  assert.equal((await admin.get(`/api/elever?klasse=${klasse.id}`)).data.some(e => e.id === id4), false);
+  assert.equal((await admin.get(`/api/oversikt/${klasse.id}`)).data.some(e => e.id === id4), false);
+  const tidligere = (await admin.get(`/api/elever?klasse=${klasse.id}&tidligere=1`)).data;
+  assert.equal(tidligere.length, 1); assert.equal(tidligere[0].navn, 'Testelev4'); assert.equal(tidligere[0].arkivert, true);
+  assert.equal((await kari.get(`/api/elever?klasse=${klasse.id}&tidligere=1`)).status, 403);
+  assert.equal((await admin.get(`/api/logger?elev=${id4}`)).data.length, 1);          // loggen er tatt vare på
+  // e-posten er ledig igjen
+  assert.equal((await klient().post('/api/registrer', { navn: 'Ny', epost: 'e4@test.no', passord: 'passord-5', klassekode: kode })).status, 200);
+  // slett resten → eleven er helt borte
+  assert.deepEqual((await admin.post(`/api/admin/elever/${id4}/slett`, { logger: true, konto: true })).data.slettet, ['logger', 'konto']);
+  assert.equal((await admin.get(`/api/elever?klasse=${klasse.id}&tidligere=1`)).data.length, 0);
+  assert.equal((await admin.get(`/api/media/${b1}`)).status, 404);
+});

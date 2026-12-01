@@ -92,7 +92,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   // elevbilde: bare lærere (og eleven selv) får adressen; ?v= gjør at nettleseren henter nytt bilde når det byttes
   const bildeUrl = (id) => { const r = db.prepare('SELECT samtykke_tid FROM elevbilder WHERE elev_id = ?').get(id); return r ? `/api/elevbilde/${id}?v=${encodeURIComponent(r.samtykke_tid)}` : null; };
   const brukerUt = (b) => ({ id: b.id, rolle: b.rolle, navn: b.navn, epost: b.epost, klasseId: b.klasse_id || null,
-    status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet, utstStandard: !!b.utst_standard, bilde: b.rolle === 'elev' ? bildeUrl(b.id) : null });
+    status: b.status, byttPassord: !!b.bytt_passord, opprettet: b.opprettet, utstStandard: !!b.utst_standard, arkivert: !!b.arkivert, bilde: b.rolle === 'elev' ? bildeUrl(b.id) : null });
   const klasseUt = (k) => ({ id: k.id, navn: k.navn, skolear: k.skolear, kode: k.kode, kodeAktiv: !!k.kode_aktiv, opprettet: k.opprettet });
   const loggUt = (l, medElev) => {
     const ut = { ...JSON.parse(l.data), id: l.id, dato: l.dato, status: l.status, levert: l.levert, opprettet: l.opprettet, endret: l.endret,
@@ -242,7 +242,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const hentRom = (id) => db.prepare('SELECT * FROM rom WHERE id = ?').get(id) || feil(404, 'Fant ikke rommet.');
   const oppsettUt = (o) => ({ id: o.id, klasseId: o.klasse_id, romId: o.rom_id, navn: o.navn, plasser: JSON.parse(o.plasser), laste: JSON.parse(o.laste), endret: o.endret });
   const hentOppsett = (id) => db.prepare('SELECT * FROM oppsett WHERE id = ?').get(id) || feil(404, 'Fant ikke oppsettet.');
-  const elevIKlasse = (id, klasse) => !!db.prepare("SELECT 1 FROM brukere WHERE id = ? AND rolle = 'elev' AND klasse_id = ?").get(id, klasse);
+  const elevIKlasse = (id, klasse) => !!db.prepare("SELECT 1 FROM brukere WHERE id = ? AND rolle = 'elev' AND klasse_id = ? AND arkivert = 0").get(id, klasse);
 
   rute('GET', '/api/rom', ({ meg }) => { krevLaerer(meg); return db.prepare('SELECT * FROM rom ORDER BY navn COLLATE NOCASE').all().map(romUt); });
   rute('POST', '/api/rom', async ({ req, meg }) => {
@@ -548,7 +548,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   rute('GET', '/api/elever', ({ meg, url }) => {
     krevLaerer(meg);
     const klasse = url.searchParams.get('klasse'), status = url.searchParams.get('status');
+    const tidligere = url.searchParams.get('tidligere');   // '1' = bare tidligere elever, 'med' = alle (bare admin)
     let sql = "SELECT * FROM brukere WHERE rolle = 'elev'"; const arg = [];
+    if (tidligere && meg.rolle !== 'admin') feil(403, 'Bare for administrator.');
+    sql += tidligere === '1' ? ' AND arkivert = 1' : tidligere === 'med' ? '' : ' AND arkivert = 0';
     if (klasse) { krevKlasse(meg, klasse); sql += ' AND klasse_id = ?'; arg.push(klasse); }
     else { const mine = mineKlasser(meg); if (mine) { sql += ` AND klasse_id IN (${mine.map(() => '?').join(',') || "''"})`; arg.push(...mine); } }
     if (status) { sql += ' AND status = ?'; arg.push(status); }
@@ -602,6 +605,75 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     db.prepare('UPDATE brukere SET passord = ?, bytt_passord = 1 WHERE id = ?').run(A.hashPassord(nytt), e.id);
     A.slettAlleOkter(db, e.id);
     return { ok: true, midlertidigPassord: nytt, melding: 'Gi eleven dette passordet. Eleven må velge et nytt ved neste innlogging.' };
+  });
+
+  /* --- sletting av elever og elevinnhold (bare admin) --- */
+  // Hva eleven har lagt inn – vises før admin velger hva som skal slettes.
+  rute('GET', '/api/admin/elever/:id/innhold', ({ meg, p }) => {
+    krevAdmin(meg);
+    const e = hentElev(p.id);
+    const media = db.prepare('SELECT type, COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM media WHERE eier_id = ? GROUP BY type').all(e.id);
+    return {
+      elev: brukerUt(e),
+      logger: db.prepare('SELECT COUNT(*) AS n FROM logger WHERE elev_id = ?').get(e.id).n,
+      leverte: db.prepare('SELECT COUNT(*) AS n FROM logger WHERE elev_id = ? AND levert IS NOT NULL').get(e.id).n,
+      bilder: media.find(m => m.type === 'bilde')?.n || 0, videoer: media.find(m => m.type === 'video')?.n || 0,
+      bytes: media.reduce((s, m) => s + m.b, 0),
+      elevbilde: !!db.prepare('SELECT 1 FROM elevbilder WHERE elev_id = ?').get(e.id)
+    };
+  });
+  function slettMediaFiler(filer) {
+    for (const f of filer) { db.prepare('DELETE FROM media WHERE fil = ?').run(f); fs.rm(path.join(mediaMappe, path.basename(f)), { force: true }, () => {}); }
+  }
+  // Admin velger hva som slettes: { konto, logger, elevbilde }
+  rute('POST', '/api/admin/elever/:id/slett', async ({ req, meg, p }) => {
+    krevAdmin(meg);
+    const e = hentElev(p.id);
+    const b = await lesJson(req);
+    const slettet = [];
+    transaksjon(db, () => {
+      if (b.logger) {
+        const filer = db.prepare('SELECT fil FROM media WHERE eier_id = ?').all(e.id).map(r => r.fil);
+        db.prepare('DELETE FROM logger WHERE elev_id = ?').run(e.id);
+        slettMediaFiler(filer);                       // fjernes også fra utstillinger
+        slettet.push('logger');
+      }
+      if (b.elevbilde && slettElevbilde(e.id)) slettet.push('elevbilde');
+      if (b.konto) {
+        const igjen = db.prepare('SELECT COUNT(*) AS n FROM logger WHERE elev_id = ?').get(e.id).n
+          + db.prepare('SELECT COUNT(*) AS n FROM media WHERE eier_id = ?').get(e.id).n
+          + db.prepare('SELECT COUNT(*) AS n FROM elevbilder WHERE elev_id = ?').get(e.id).n;
+        A.slettAlleOkter(db, e.id);
+        db.prepare('DELETE FROM regler WHERE a = ? OR b = ?').run(e.id, e.id);
+        if (!igjen) { db.prepare('DELETE FROM brukere WHERE id = ?').run(e.id); slettet.push('konto'); }
+        else {
+          // kontoen slettes, men innholdet som er tatt vare på, står fortsatt med navnet
+          db.prepare("UPDATE brukere SET arkivert = 1, arkivert_tid = ?, status = 'stengt', epost = ?, passord = ?, utst_standard = 0 WHERE id = ?")
+            .run(A.naa(), `tidligere-${e.id}@vektra.lokal`, A.hashPassord(crypto.randomBytes(24).toString('hex')), e.id);
+          slettet.push('konto-tidligere');
+        }
+      }
+    });
+    return { ok: true, slettet };
+  });
+  // Slett én logg (med bildene og videoene i den)
+  rute('DELETE', '/api/admin/logger/:id', ({ meg, p }) => {
+    krevAdmin(meg);
+    const l = db.prepare('SELECT * FROM logger WHERE id = ?').get(p.id) || feil(404, 'Fant ikke loggen.');
+    db.prepare('DELETE FROM logger WHERE id = ?').run(l.id);
+    ryddMedia(JSON.parse(l.data).media, '{"media":[]}');
+    return { ok: true };
+  });
+  // Slett ett bilde eller én video fra en logg
+  rute('DELETE', '/api/admin/media/:fil', ({ meg, p }) => {
+    krevAdmin(meg);
+    const m = db.prepare('SELECT * FROM media WHERE fil = ?').get(p.fil) || feil(404, 'Fant ikke filen.');
+    for (const l of db.prepare('SELECT id, data FROM logger WHERE elev_id = ?').all(m.eier_id)) {
+      const d = JSON.parse(l.data);
+      if ((d.media || []).some(x => x.fil === m.fil)) { d.media = d.media.filter(x => x.fil !== m.fil); db.prepare('UPDATE logger SET data = ? WHERE id = ?').run(JSON.stringify(d), l.id); }
+    }
+    slettMediaFiler([m.fil]);
+    return { ok: true };
   });
 
   /* --- lærere (admin) --- */
@@ -681,7 +753,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
         COUNT(l.id) AS levert, MAX(l.dato) AS siste, ROUND(AVG(json_extract(l.data, '$.vurdering')), 1) AS snitt,
         SUM(CASE WHEN l.id IS NOT NULL AND l.tilbakemelding IS NULL THEN 1 ELSE 0 END) AS utenTilbakemelding
       FROM brukere b LEFT JOIN logger l ON l.elev_id = b.id AND l.levert IS NOT NULL
-      WHERE b.rolle = 'elev' AND b.klasse_id = ? AND b.status != 'venter'
+      WHERE b.rolle = 'elev' AND b.klasse_id = ? AND b.status != 'venter' AND b.arkivert = 0
       GROUP BY b.id ORDER BY b.navn COLLATE NOCASE`).all(p.klasse).map(r => ({ ...r, bilde: bildeUrl(r.id) }));
   });
 
