@@ -594,4 +594,10 @@ test('Risikovurderinger: felles i gruppa, levering og lærerens vurdering, tilga
   assert.equal((await admin.del('/api/klasser/' + g1.id)).status, 409);
   assert.equal((await admin.del('/api/risiko/' + v.id)).status, 200);
   assert.equal((await admin.get('/api/prosjekter')).data.oppgaver.find(x => x.id === o.id).risikoId, '');
+  // vurdering læreren lager, er for hele gruppa
+  const lv = (await admin.post('/api/risiko', { gruppeId: g1.id, tittel: 'Felles for gruppa' })).data;
+  assert.equal(lv.heleGruppa, true);
+  assert.deepEqual((await a.k.get('/api/risiko')).data.vurderinger.map(x => x.tittel), ['Felles for gruppa']);
+  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 0);   // Rolf er i gruppe 2 nå
+  assert.equal((await a.k.put('/api/risiko/' + lv.id, { tittel: 'Felles (Rita endret)' })).status, 200);
 });

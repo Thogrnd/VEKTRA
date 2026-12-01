@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 9;
+const SKJEMA_VERSJON = 10;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -219,6 +219,11 @@ function apneDb(dataMappe) {
     );
   `);
   if (!kolonner('oppgaver').includes('risiko_id')) db.exec('ALTER TABLE oppgaver ADD COLUMN risiko_id TEXT;');
+  // --- versjon 10: risikovurderinger læreren lager, er for hele gruppa (alle elevene i gruppa ser og fyller ut)
+  if (!kolonner('risiko').includes('hele_gruppa')) {
+    db.exec('ALTER TABLE risiko ADD COLUMN hele_gruppa INTEGER NOT NULL DEFAULT 0;');
+    db.exec("UPDATE risiko SET hele_gruppa = 1 WHERE eier_id IN (SELECT id FROM brukere WHERE rolle IN ('laerer','admin'))");
+  }
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }

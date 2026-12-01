@@ -29,7 +29,7 @@ Et prosjekt hører til én gruppe. Alle elevene i gruppa ser prosjektet og kan l
 
 ### Risikovurderinger (fra 2.0.0-alfa.19)
 Under Prosjektledelse, med samme skjema som HMS › Risikovurderinger i 1.22 (farer, S × K før og etter tiltak, faresoner, matrise, «Alle risikoer», utskrift).
-Vurderingen hører til gruppa til den som laget den. Hun legger til medelever fra samme gruppe; alle som er med, ser og fyller ut den samme vurderingen og kan levere den. Etter levering er den låst til læreren setter «Godkjent» eller «Må forbedres» med kommentar. Flyttes en elev til en annen gruppe, er hun ikke lenger med. Oppgaver kan kobles til en vurdering og viser da 🛡 risiko før → etter på oppgavetavla.
+Vurderingen hører til gruppa til den som laget den. En vurdering læreren lager, er for hele gruppa (alle elevene ser og fyller den ut). En elev legger til medelever fra samme gruppe; alle som er med, ser og fyller ut den samme vurderingen og kan levere den. Etter levering er den låst til læreren setter «Godkjent» eller «Må forbedres» med kommentar. Flyttes en elev til en annen gruppe, er hun ikke lenger med. Oppgaver kan kobles til en vurdering og viser da 🛡 risiko før → etter på oppgavetavla.
 
 ### Utseende som VEKTRA 1.22
 Nettversjonen har samme ramme som PC-programmet: meny med moduler, søkefelt (Ctrl+K) for sider, elever, grupper og klasser, dato med ukenummer og sti over sidetittelen. Tilbake-knappen i nettleseren og på musa går til forrige side.

@@ -724,7 +724,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   function serRisiko(meg, rv) {
     if (!rv) return false;
     if (erLaerer(meg)) return harKlasse(meg, rv.gruppe_id);
-    return meg.klasse_id === rv.gruppe_id && erMed(rv.id, meg.id);
+    return meg.klasse_id === rv.gruppe_id && (!!rv.hele_gruppa || erMed(rv.id, meg.id));
   }
   const hentRisiko = (meg, id) => { const rv = db.prepare('SELECT * FROM risiko WHERE id = ?').get(id); if (!serRisiko(meg, rv)) feil(404, 'Fant ikke risikovurderingen. Bare de som er med på den, kan åpne den.'); return rv; };
   const medListe = (rid) => db.prepare("SELECT b.id, b.navn FROM risiko_med m JOIN brukere b ON b.id = m.elev_id WHERE m.risiko_id = ? ORDER BY b.navn COLLATE NOCASE").all(rid);
@@ -733,7 +733,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return { id: rv.id, gruppeId: rv.gruppe_id, eierId: rv.eier_id || '', eierNavn: rv.eier_id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(rv.eier_id)?.navn || '') : '',
       prosjektId: rv.prosjekt_id || '', tittel: rv.tittel, dato: rv.dato, sone: rv.sone, rader: JSON.parse(rv.rader), status: rv.status, kommentar: rv.kommentar,
       vurdertAv: rv.vurdert_av ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(rv.vurdert_av)?.navn || '') : '', vurdertTid: rv.vurdert_tid, levert: rv.levert,
-      endret: rv.endret, med, kanEndre: kanEndreRisiko(meg, rv) };
+      endret: rv.endret, med, heleGruppa: !!rv.hele_gruppa, kanEndre: kanEndreRisiko(meg, rv) };
   };
   // elever kan endre så lenge den ikke er levert eller godkjent; lærere kan alltid
   const kanEndreRisiko = (meg, rv) => erLaerer(meg) || ['Utkast', 'Må forbedres'].includes(rv.status);
@@ -748,7 +748,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     }));
   }
   // de som kan være ansvarlige for et tiltak: de som er med, og lærerne i gruppa
-  const ansvarFor = (rv) => new Set([...medListe(rv.id).map(x => x.id), ...personerFor(rv.gruppe_id).filter(x => x.rolle !== 'elev').map(x => x.id)]);
+  const ansvarFor = (rv) => new Set(rv.hele_gruppa ? personerFor(rv.gruppe_id).map(x => x.id)
+    : [...medListe(rv.id).map(x => x.id), ...personerFor(rv.gruppe_id).filter(x => x.rolle !== 'elev').map(x => x.id)]);
   function prosjektForRisiko(meg, gruppe, id) {
     if (!id) return null;
     const p = db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id);
@@ -774,7 +775,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   }
   // eleven er flyttet fra gruppa: hun er ikke lenger med på vurderingene der, og er ikke ansvarlig for tiltak der
   function forlatRisiko(elevId, gruppe) {
-    for (const rv of db.prepare('SELECT r.id, r.rader FROM risiko r JOIN risiko_med m ON m.risiko_id = r.id WHERE m.elev_id = ? AND r.gruppe_id = ?').all(elevId, gruppe)) {
+    for (const rv of db.prepare('SELECT id, rader FROM risiko WHERE gruppe_id = ?').all(gruppe)) {
       const rader = JSON.parse(rv.rader).map(x => ({ ...x, ansvar: (x.ansvar || []).filter(a => a !== elevId) }));
       db.prepare('UPDATE risiko SET rader = ? WHERE id = ?').run(JSON.stringify(rader), rv.id);
       db.prepare('DELETE FROM risiko_med WHERE risiko_id = ? AND elev_id = ?').run(rv.id, elevId);
@@ -802,8 +803,9 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const id = A.nyId(), t = A.naa();
     const prosjekt = prosjektForRisiko(meg, gruppe, tekst(b.prosjektId, 40));
     const rader = [{ id: A.nyId(), operasjon: '', fare: '', s: 2, k: 2, tiltak: '', s2: '', k2: '', ansvar: [], utfort: false, sone: '', oppgaveId: '' }];
-    db.prepare('INSERT INTO risiko (id, gruppe_id, eier_id, prosjekt_id, tittel, dato, sone, rader, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, gruppe, meg.id, prosjekt, tekst(b.tittel, 200), datoOk(b.dato) || A.naa().slice(0, 10), 'rabygg', JSON.stringify(rader), t, t);
+    // lærerens vurderinger er for hele gruppa; elevens er for dem hun legger til
+    db.prepare('INSERT INTO risiko (id, gruppe_id, eier_id, prosjekt_id, tittel, dato, sone, rader, hele_gruppa, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, gruppe, meg.id, prosjekt, tekst(b.tittel, 200), datoOk(b.dato) || A.naa().slice(0, 10), 'rabygg', JSON.stringify(rader), erLaerer(meg) ? 1 : 0, t, t);
     if (!erLaerer(meg)) db.prepare('INSERT INTO risiko_med (risiko_id, elev_id) VALUES (?, ?)').run(id, meg.id);
     return risikoUt(db.prepare('SELECT * FROM risiko WHERE id = ?').get(id), meg);
   });
@@ -823,6 +825,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   // legg til / fjern medelever (bare elever i samme gruppe)
   rute('PUT', '/api/risiko/:id/med', async ({ req, meg, p }) => {
     const rv = hentRisiko(meg, p.id), b = await lesJson(req);
+    if (rv.hele_gruppa) feil(400, 'Denne vurderingen er for hele gruppa. Alle elevene i gruppa er med.');
     if (!kanEndreRisiko(meg, rv)) feil(409, 'Vurderingen er levert og kan ikke endres nå.');
     const ider = [...new Set((Array.isArray(b.med) ? b.med : []).filter(x => typeof x === 'string'))];
     for (const e of ider) if (!db.prepare("SELECT 1 FROM brukere WHERE id = ? AND rolle = 'elev' AND klasse_id = ? AND status = 'aktiv' AND arkivert = 0").get(e, rv.gruppe_id)) feil(400, 'Medelever må være elever i samme gruppe.');

@@ -133,7 +133,7 @@ async function visRisiko() {
       <th>Arbeidsoppdrag</th><th>Prosjekt</th><th>Faresoner</th><th>Dato</th><th>Farer</th><th>Høyeste risiko før → etter</th><th>Status</th></tr></thead><tbody>
       ${alle.map(v => { const m = hrMaks(v); const soner = [...new Set(v.rader.map(r => hrRadSone(r, v)))];
         return `<tr class="klikk" data-v="${v.id}" style="cursor:pointer"><td><input type="checkbox" data-velg="${v.id}" ${hrValgt.has(v.id) ? 'checked' : ''}></td>
-          <td><b>${esc(v.tittel || 'Uten tittel')}</b><div class="smaa">${esc(v.med.map(x => x.navn).join(', ') || v.eierNavn || '–')}${erL && RI.mineGrupper.length > 1 ? ' · ' + esc(RI.mineGrupper.find(g => g.id === v.gruppeId)?.navn || '') : ''}</div></td>
+          <td><b>${esc(v.tittel || 'Uten tittel')}</b><div class="smaa">${v.heleGruppa ? 'Hele gruppa' : esc(v.med.map(x => x.navn).join(', ') || v.eierNavn || '–')}${erL && RI.mineGrupper.length > 1 ? ' · ' + esc(RI.mineGrupper.find(g => g.id === v.gruppeId)?.navn || '') : ''}</div></td>
           <td>${esc(riProsjekt(v.prosjektId)?.navn || '–')}</td>
           <td>${soner.map(s => `<span class="hr-sonemerke" style="--kc:${(SONER.find(x => x.id === s) || {}).farge}">${soneNavn(s)}</span>`).join(' ')}</td>
           <td>${visDato(v.dato)}</td><td>${v.rader.length}</td>
@@ -177,7 +177,7 @@ async function hrNy() {
     gruppeId = hrGruppe || RI.mineGrupper[0].id;
     if (!hrGruppe && RI.mineGrupper.length > 1) {
       gruppeId = await new Promise(res => {
-        const m = modal(`<h2>Ny risikovurdering</h2><p>Hvilken gruppe hører den til? Du kan legge til elever fra gruppa etterpå.</p>
+        const m = modal(`<h2>Ny risikovurdering</h2><p>Hvilken gruppe er den for? Alle elevene i gruppa ser den og kan fylle den ut.</p>
           <label class="felt"><span>Gruppe</span><select id="hr-ng">${RI.mineGrupper.map(g => `<option value="${g.id}">${esc(g.navn)}</option>`).join('')}</select></label>
           <div class="knapper"><button class="btn sek" data-a>Avbryt</button><button class="btn" data-ok>Lag</button></div>`);
         $('[data-a]', m.el).onclick = () => { m.lukk(); res(''); };
@@ -205,7 +205,8 @@ function hrEditor(v) {
   const knapper = (r, felt, etter, navn) => [1, 2, 3, 4, 5].map(n => `<button type="button" class="hr-sk ${+r[felt] === n ? (etter ? 'valgt-etter' : 'valgt') : ''}" data-sk="${r.id}|${felt}|${n}" aria-label="${navn} ${n}" aria-pressed="${+r[felt] === n}" ${dis}>${n}</button>`).join('');
   const steg = [['hr-om', 'Om arbeidet', omOk], ['hr-farer', 'Farer og tiltak', v.rader.length && fyltUt === 1], ['hr-oppsummering', 'Oppsummering', !mangler.length], ['hr-lever', 'Levering', v.status !== 'Utkast']];
   // de som kan være ansvarlige: de som er med, og lærerne
-  const ansvarlige = [...v.med.map(x => ({ id: x.id, navn: x.navn })), ...(RI.personer[v.gruppeId] || []).filter(x => x.rolle !== 'elev').map(x => ({ id: x.id, navn: x.navn + ' (lærer)' }))];
+  const ansvarlige = v.heleGruppa ? (RI.personer[v.gruppeId] || []).map(x => ({ id: x.id, navn: x.navn + (x.rolle === 'elev' ? '' : ' (lærer)') }))
+    : [...v.med.map(x => ({ id: x.id, navn: x.navn })), ...(RI.personer[v.gruppeId] || []).filter(x => x.rolle !== 'elev').map(x => ({ id: x.id, navn: x.navn + ' (lærer)' }))];
   const gruppeElever = (RI.personer[v.gruppeId] || []).filter(x => x.rolle === 'elev');
   const prosjekterHer = RI.prosjekter.filter(p => p.gruppeId === v.gruppeId);
 
@@ -273,9 +274,9 @@ function hrEditor(v) {
               <label class="felt"><span>Dato</span><input type="date" data-v="dato" value="${v.dato || ''}" ${dis}></label>
               <label class="felt"><span>Prosjekt</span><select data-v="prosjektId" ${dis}><option value="">Ikke knyttet til prosjekt</option>${prosjekterHer.map(p => `<option value="${p.id}" ${p.id === v.prosjektId ? 'selected' : ''}>${esc(p.navn)}</option>`).join('')}</select></label>
             </div>
-            <div class="felt"><span>Med på vurderingen (bare elever fra samme gruppe)</span>
+            ${v.heleGruppa ? `<div class="felt"><span>Med på vurderingen</span><div class="ri-ansv"><span class="ri-chip valgt">Hele gruppa${esc(RI.mineGrupper.find(g => g.id === v.gruppeId) ? ' – ' + RI.mineGrupper.find(g => g.id === v.gruppeId).navn : '')}</span><span class="smaa">Laget av ${esc(v.eierNavn || 'læreren')}. Alle elevene i gruppa ser og fyller ut denne vurderingen.</span></div></div>` : `<div class="felt"><span>Med på vurderingen (bare elever fra samme gruppe)</span>
               <div class="ri-ansv" id="hr-med">${v.med.map(x => `<span class="ri-chip valgt">${esc(x.navn)}${x.id === v.eierId ? ' <i class="smaa">(laget den)</i>' : ''}${kan && (erL || x.id !== meg.id) ? ` <button type="button" class="ri-x" data-ut="${x.id}" title="Ta ut">×</button>` : ''}</span>`).join('') || '<span class="smaa">Ingen elever ennå.</span>'}
-              ${kan ? `<select id="hr-legg-med" class="ri-legg"><option value="">+ Legg til medelev …</option>${gruppeElever.filter(e => !v.med.some(x => x.id === e.id)).map(e => `<option value="${e.id}">${esc(e.navn)}</option>`).join('')}</select>` : ''}</div></div>
+              ${kan ? `<select id="hr-legg-med" class="ri-legg"><option value="">+ Legg til medelev …</option>${gruppeElever.filter(e => !v.med.some(x => x.id === e.id)).map(e => `<option value="${e.id}">${esc(e.navn)}</option>`).join('')}</select>` : ''}</div></div>`}
             <div class="felt"><span>Hovedsone (nye farer får denne faresonen)</span>
               <div class="hr-soner" role="group" aria-label="Velg sone">${SONER.map(s => `<button type="button" data-hovedsone="${s.id}" aria-pressed="${s.id === v.sone}" style="--kc:${s.farge}" class="${s.id === v.sone ? 'valgt' : ''}" ${dis}>${s.navn}</button>`).join('')}</div></div>
             <p class="smaa" style="margin:0">Typiske farer i ${sone.navn.toLowerCase()}: ${sone.hint}.</p>
@@ -390,7 +391,7 @@ function hrUtskriftEn(v) {
   const m = hrMaks(v);
   return `<div class="hr-utskrift">
     <h1>Risikovurdering: ${esc(v.tittel || 'Uten tittel')}</h1>
-    <div class="meta">${esc(v.med.map(x => x.navn).join(', ') || v.eierNavn)}${prosjekt ? ' · Prosjekt: ' + esc(prosjekt) : ''} · Hovedsone: ${soneNavn(v.sone)} · ${visDato(v.dato)} · Status: ${esc(v.status)} · Høyeste risiko før → etter: ${m.for || '–'} → ${m.etter || '–'}</div>
+    <div class="meta">${v.heleGruppa ? 'Hele gruppa' : esc(v.med.map(x => x.navn).join(', ') || v.eierNavn)}${prosjekt ? ' · Prosjekt: ' + esc(prosjekt) : ''} · Hovedsone: ${soneNavn(v.sone)} · ${visDato(v.dato)} · Status: ${esc(v.status)} · Høyeste risiko før → etter: ${m.for || '–'} → ${m.etter || '–'}</div>
     <table class="ri-tab"><thead><tr><th colspan="3"></th><th colspan="3">Før tiltak</th><th></th><th colspan="3">Etter tiltak</th><th colspan="2"></th></tr>
       <tr><th>Faresone</th><th>Arbeidsoperasjon</th><th>Fare / uønsket hendelse</th><th>S</th><th>K</th><th>R</th><th>Tiltak</th><th>S</th><th>K</th><th>R</th><th>Ansvarlig</th><th>Utført</th></tr></thead><tbody>
     ${grupper.map(g => (oppg.length ? `<tr><td colspan="12" style="font-weight:700;background:#eee">${g.o ? 'Oppgave: ' + esc(g.o.tittel) : 'Uten oppgave'}</td></tr>` : '') +
