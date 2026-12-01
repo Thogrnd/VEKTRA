@@ -187,7 +187,20 @@ test('lærer laget av admin, men lærer kan ikke lage lærere', async () => {
   const kari = klient();
   await kari.post('/api/logginn', { epost: 'kari@test.no', passord: l.data.midlertidigPassord });
   await kari.post('/api/meg/passord', { gammelt: l.data.midlertidigPassord, nytt: 'karis-passord' });
+  // ny lærer har ingen klasser før admin gir tilgang
+  assert.equal((await kari.get('/api/klasser')).data.length, 0);
+  assert.equal((await kari.get(`/api/logger?klasse=${klasse.id}`)).status, 403);
+  assert.equal((await kari.get(`/api/elever?klasse=${klasse.id}`)).status, 403);
+  assert.equal((await kari.get('/api/elever')).data.length, 0);
+  assert.equal((await kari.put(`/api/laerere/${l.data.bruker.id}/klasser`, { klasser: [klasse.id] })).status, 403);
+  assert.equal((await admin.put(`/api/laerere/${l.data.bruker.id}/klasser`, { klasser: [klasse.id, 'finnesikke'] })).data.klasser.length, 1);
+  assert.deepEqual((await admin.get('/api/laerere')).data.find(x => x.id === l.data.bruker.id).klasser, [klasse.id]);
+  assert.equal((await kari.get('/api/klasser')).data.length, 1);
   assert.equal((await kari.get(`/api/logger?klasse=${klasse.id}`)).data.length, 1);
+  // klasse Kari lager selv, får hun tilgang til – men admin ser alle
+  const egen = (await kari.post('/api/klasser', { navn: 'Karis klasse' })).data;
+  assert.equal((await kari.get('/api/klasser')).data.length, 2);
+  assert.ok((await admin.get('/api/klasser')).data.some(k => k.id === egen.id));
   assert.equal((await kari.post('/api/laerere', { navn: 'X', epost: 'x@test.no' })).status, 403);
 });
 
@@ -362,4 +375,31 @@ test('elevbilder: lærer laster opp med samtykke, bare lærere og eleven selv se
   assert.ok(fil);
   assert.equal((await admin.del(`/api/elever/${elev1Id}/bilde`)).data.slettet, true);
   assert.equal(r2.status, 200);
+});
+
+test('lærer uten tilgang til klassen kommer ikke til elever, logger, bilder eller klassekart', async () => {
+  const l = (await admin.post('/api/laerere', { navn: 'Lise', epost: 'lise@test.no' })).data;
+  const lise = klient();
+  await lise.post('/api/logginn', { epost: 'lise@test.no', passord: l.midlertidigPassord });
+  await lise.post('/api/meg/passord', { gammelt: l.midlertidigPassord, nytt: 'lises-passord' });
+  const sjekk = async (metode, sti, body) => (await lise.kall(metode, sti, body)).status;
+  assert.equal(await sjekk('GET', `/api/oversikt/${klasse.id}`), 403);
+  assert.equal(await sjekk('GET', `/api/logger?elev=${elev1Id}`), 403);
+  assert.equal(await sjekk('PUT', `/api/logger/${logg1.id}/tilbakemelding`, { tekst: 'Hei' }), 403);
+  assert.equal(await sjekk('POST', `/api/elever/${elev1Id}/nullstill-passord`, {}), 403);
+  assert.equal(await sjekk('PATCH', `/api/elever/${elev1Id}`, { status: 'stengt' }), 403);
+  assert.equal(await sjekk('PATCH', `/api/klasser/${klasse.id}`, { kodeAktiv: false }), 403);
+  assert.equal(await sjekk('POST', `/api/klasser/${klasse.id}/ny-kode`, {}), 403);
+  assert.equal(await sjekk('GET', `/api/klasser/${klasse.id}/regler`), 403);
+  const rom = (await admin.post('/api/rom', { navn: 'Verksted' })).data;
+  assert.equal(await sjekk('GET', `/api/oppsett?klasse=${klasse.id}&rom=${rom.id}`), 403);
+  assert.equal(await sjekk('POST', '/api/oppsett', { klasseId: klasse.id, romId: rom.id }), 403);
+  assert.equal((await lise.get('/api/rom')).status, 200);   // rommene er felles
+  assert.equal(await sjekk('GET', `/api/media/${bilde}`), 404);
+  assert.equal((await lise.get(`/api/utstilling-kandidater?klasser=${klasse.id}`)).data.kandidater.length, 0);
+  // gir admin tilgang, virker alt
+  await admin.put(`/api/laerere/${l.bruker.id}/klasser`, { klasser: [klasse.id] });
+  assert.equal(await sjekk('GET', `/api/oversikt/${klasse.id}`), 200);
+  assert.equal(await sjekk('GET', `/api/media/${bilde}`), 200);
+  assert.equal(await sjekk('GET', `/api/klasser/${klasse.id}/regler`), 200);
 });

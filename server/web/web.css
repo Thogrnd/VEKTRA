@@ -213,3 +213,4 @@ body{background-attachment:fixed}
 .w-bildevalg{display:flex;gap:18px;align-items:center}
 .w-bildevalg .kk-ava{box-shadow:0 0 0 3px var(--card2),0 0 0 5px rgba(163,92,255,.5)}
 @media print{#kk-utskrift .kk-ava{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+.w-chips{display:flex;flex-wrap:wrap;gap:4px}

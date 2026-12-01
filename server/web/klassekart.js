@@ -27,7 +27,7 @@ function naboer(r, a, b) {
 async function visKlassekart() {
   const klasser = await hentKlasser();
   if (!klasser.length) {
-    $('#innhold').innerHTML = sidehode('Klassekart') + `<div class="tom">Ingen klasser ennå. Lag en klasse under «Klasser og elever».</div>`; return;
+    $('#innhold').innerHTML = sidehode('Klassekart') + `<div class="tom">${ingenKlasserTekst()}</div>`; return;
   }
   klasseVelger(klasser);
   const [rom, elever, regler] = await Promise.all([prov(() => hent('/rom')), prov(() => hent('/elever?klasse=' + encodeURIComponent(valgtKlasse))), prov(() => hent(`/klasser/${valgtKlasse}/regler`))]);

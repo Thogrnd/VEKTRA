@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 4;
+const SKJEMA_VERSJON = 5;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -139,6 +139,17 @@ function apneDb(dataMappe) {
       samtykke_tid TEXT NOT NULL
     );
   `);
+  // --- versjon 5: hvilke klasser hver lærer har tilgang til (admin ser alltid alle) ---
+  const fantesFor = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'laerer_klasser'").get();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS laerer_klasser (
+      laerer_id TEXT NOT NULL REFERENCES brukere(id) ON DELETE CASCADE,
+      klasse_id TEXT NOT NULL REFERENCES klasser(id) ON DELETE CASCADE,
+      PRIMARY KEY (laerer_id, klasse_id)
+    );
+  `);
+  // lærere som fantes før dette ble innført, beholder tilgang til alle klasser (ingen blir stengt ute)
+  if (!fantesFor) db.exec("INSERT OR IGNORE INTO laerer_klasser (laerer_id, klasse_id) SELECT b.id, k.id FROM brukere b, klasser k WHERE b.rolle = 'laerer'");
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }

@@ -459,6 +459,8 @@ function loggSkjema(logg) {
 }
 
 /* ============ Lærer: Lærerens oversikt ============ */
+const ingenKlasserTekst = () => meg.rolle === 'admin' ? 'Ingen klasser ennå. Lag en klasse under «Klasser og elever».'
+  : 'Administratoren har ikke gitt deg tilgang til noen klasser ennå. Be om tilgang, eller lag en ny klasse under «Klasser og elever».';
 async function hentKlasser() { return (await prov(() => hent('/klasser'))) || []; }
 /* Klassen læreren har valgt huskes mellom sidene (og til neste gang i samme nettleser) */
 function velgKlasse(id) { valgtKlasse = id; try { localStorage.setItem('vektra.klasse', id); } catch {} }
@@ -470,7 +472,7 @@ function klasseVelger(klasser) {
 async function visOversikt(elevId) {
   const klasser = await hentKlasser();
   if (!klasser.length) {
-    $('#innhold').innerHTML = sidehode('Lærerens oversikt') + `<div class="tom">Ingen klasser ennå. Lag en klasse under «Klasser og elever».</div>`;
+    $('#innhold').innerHTML = sidehode('Lærerens oversikt') + `<div class="tom">${ingenKlasserTekst()}</div>`;
     return;
   }
   const velger = klasseVelger(klasser);
@@ -509,7 +511,7 @@ async function visKlasser() {
   const klasseValg = (valgt) => klasser.map(k => `<option value="${k.id}" ${k.id === valgt ? 'selected' : ''}>${esc(k.navn)}</option>`).join('');
   if (!klasser.length) {
     $('#innhold').innerHTML = sidehode('Klasser og elever', 'Elevene registrerer seg selv med klassekoden. Du godkjenner dem her før de kan logge inn.',
-      `<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="tom">Ingen klasser ennå. Trykk «+ Ny klasse» for å lage den første.</div>`;
+      `<button class="btn" id="nyklasse">+ Ny klasse</button>`) + `<div class="tom">${meg.rolle === 'admin' ? 'Ingen klasser ennå. Trykk «+ Ny klasse» for å lage den første.' : 'Du har ikke tilgang til noen klasser ennå. Be administratoren om tilgang, eller trykk «+ Ny klasse» for å lage en ny.'}</div>`;
     $('#nyklasse').onclick = () => klasseSkjema();
     return;
   }
@@ -601,14 +603,35 @@ function klasseSkjema(k) {
 
 /* ============ Admin: Lærere ============ */
 async function visLaerere() {
-  const liste = await prov(() => hent('/laerere')) || [];
+  const [liste, klasser] = await Promise.all([prov(() => hent('/laerere')), hentKlasser()]);
+  if (!liste) return;
+  const kNavn = (id) => klasser.find(k => k.id === id)?.navn || '?';
+  const klasseCelle = (l) => l.rolle === 'admin' ? `<span class="smaa">Alle klasser</span>`
+    : `<div class="w-chips">${l.klasser.length ? l.klasser.map(id => kNavn(id)).sort((a, b) => a.localeCompare(b, 'nb')).map(n => `<span class="status st-ny">${esc(n)}</span>`).join('') : st('Ingen klasser', 'gul')}</div>`;
   $('#innhold').innerHTML = sidehode('Lærere', 'Bare administratoren kan lage lærerkontoer. Læreren får et midlertidig passord og må velge sitt eget første gang.',
     `<button class="btn" id="nylaerer">+ Ny lærer</button>`) +
-    `<div class="grid">${kort('Lærerkontoer', `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Rolle</th><th>Status</th><th></th></tr></thead><tbody>
+    `<div class="grid">${kort('Lærerkontoer', `<div class="w-tabell"><table><thead><tr><th>Navn</th><th>E-post</th><th>Rolle</th><th>Klasser</th><th>Status</th><th></th></tr></thead><tbody>
       ${liste.map(l => `<tr><td><b>${esc(l.navn)}</b></td><td>${esc(l.epost)}</td><td>${l.rolle === 'admin' ? 'Administrator' : 'Lærer'}</td>
-        <td>${l.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
-        <td>${l.rolle === 'laerer' ? `<div class="w-knapper"><button class="btn ${l.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${l.id}" data-status="${l.status}">${l.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div>` : ''}</td></tr>`).join('')}
-    </tbody></table></div>`)}</div>`;
+        <td>${klasseCelle(l)}</td><td>${l.status === 'aktiv' ? st('Aktiv', 'ok') : st('Stengt', 'hoy')}</td>
+        <td>${l.rolle === 'laerer' ? `<div class="w-knapper"><button class="btn sek liten" data-klasser="${l.id}">Klasser (${l.klasser.length})</button><button class="btn ${l.status === 'aktiv' ? 'fare' : 'sek'} liten" data-steng="${l.id}" data-status="${l.status}">${l.status === 'aktiv' ? 'Steng' : 'Åpne'}</button></div>` : ''}</td></tr>`).join('')}
+    </tbody></table></div><div class="smaa" style="margin-top:10px;line-height:1.5">Du som administrator ser alltid alle klasser. En lærer ser bare klassene som er huket av for henne, og får selv tilgang til klasser hun lager.</div>`)}</div>`;
+  $$('[data-klasser]').forEach(b => b.onclick = () => {
+    const l = liste.find(x => x.id === b.dataset.klasser);
+    const valgt = new Set(l.klasser);
+    const m = modal(`<h2>Klasser for ${esc(l.navn)}</h2><p>Huk av klassene ${esc(fornavn(l.navn))} skal ha tilgang til. Hun ser bare disse – elever, logger, klassekart og bilder.</p>
+      ${klasser.length ? `<div class="kk-fravaer" id="lk">${[...klasser].sort((a, b) => a.navn.localeCompare(b.navn, 'nb')).map(k => `<label class="w-lov" style="font-size:14px;color:var(--text)"><input type="checkbox" value="${k.id}" ${valgt.has(k.id) ? 'checked' : ''}><span><b>${esc(k.navn)}</b> <span class="smaa">${esc(k.skolear || '')} · ${k.aktive} elever</span></span></label>`).join('')}</div>
+        <div class="w-knapper" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn sek liten" data-alle>Alle</button><button type="button" class="btn sek liten" data-ingen>Ingen</button></div>`
+        : '<div class="tom">Ingen klasser ennå.</div>'}
+      <div class="laasfeil" id="lkfeil"></div><div class="knapper"><button class="btn sek" data-avbryt>Avbryt</button><button class="btn" data-lagre>Lagre</button></div>`);
+    $('[data-avbryt]', m.el).onclick = m.lukk;
+    const alle = $('[data-alle]', m.el), ingen = $('[data-ingen]', m.el);
+    if (alle) alle.onclick = () => $$('#lk input', m.el).forEach(i => i.checked = true);
+    if (ingen) ingen.onclick = () => $$('#lk input', m.el).forEach(i => i.checked = false);
+    $('[data-lagre]', m.el).onclick = async () => {
+      const ny = $$('#lk input', m.el).filter(i => i.checked).map(i => i.value);
+      if (await prov(() => put(`/laerere/${l.id}/klasser`, { klasser: ny }), $('#lkfeil', m.el))) { m.lukk(); toast(`${fornavn(l.navn)} har nå tilgang til ${ny.length} ${ny.length === 1 ? 'klasse' : 'klasser'}.`); visLaerere(); }
+    };
+  });
   $('#nylaerer').onclick = () => {
     const m = modal(`<h2>Ny lærer</h2><form id="nl"><label class="felt"><span>Navn *</span><input type="text" name="navn" maxlength="60" required></label>
       <label class="felt"><span>E-post *</span><input type="email" name="epost" required></label>
@@ -617,7 +640,7 @@ async function visLaerere() {
     $('#nl', m.el).onsubmit = async e => {
       e.preventDefault(); const f = e.target;
       const r = await prov(() => post('/laerere', { navn: f.navn.value, epost: f.epost.value }), $('#nlfeil', m.el));
-      if (r) { m.lukk(); visLaerere(); info('Læreren er laget', `<p>Gi ${esc(r.bruker.navn)} dette midlertidige passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Passordet må byttes ved første innlogging.</p>`,
+      if (r) { m.lukk(); visLaerere(); info('Læreren er laget', `<p>Gi ${esc(r.bruker.navn)} dette midlertidige passordet:</p><p class="w-passord">${esc(r.midlertidigPassord)}</p><p>Passordet må byttes ved første innlogging. Husk å gi læreren tilgang til klasser med knappen «Klasser».</p>`,
         `Hei ${fornavn(r.bruker.navn)}!\n\nDu har fått en lærerkonto i VEKTRA.\n\nAdresse: ${adresse()}\nE-post: ${r.bruker.epost}\nMidlertidig passord: ${r.midlertidigPassord}\n\nDu velger ditt eget passord første gang du logger inn.\n\nHilsen ${meg.navn}`); }
     };
   };

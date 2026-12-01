@@ -270,12 +270,14 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     krevLaerer(meg);
     const klasse = url.searchParams.get('klasse'), rom = url.searchParams.get('rom');
     if (!klasse || !rom) feil(400, 'Velg klasse og rom.');
+    krevKlasse(meg, klasse);
     return db.prepare('SELECT * FROM oppsett WHERE klasse_id = ? AND rom_id = ? ORDER BY endret DESC').all(klasse, rom).map(oppsettUt);
   });
   rute('POST', '/api/oppsett', async ({ req, meg }) => {
     krevLaerer(meg);
     const b = await lesJson(req);
     db.prepare('SELECT 1 FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.');
+    krevKlasse(meg, b.klasseId);
     hentRom(b.romId);
     const id = A.nyId();
     db.prepare("INSERT INTO oppsett (id, klasse_id, rom_id, navn, plasser, laste, endret) VALUES (?, ?, ?, ?, '{}', '[]', ?)").run(id, b.klasseId, b.romId, tekst(b.navn, 60) || 'Oppsett', A.naa());
@@ -283,7 +285,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   });
   rute('PUT', '/api/oppsett/:id', async ({ req, meg, p }) => {
     krevLaerer(meg);
-    const o = hentOppsett(p.id);
+    const o = hentOppsett(p.id); krevKlasse(meg, o.klasse_id);
     const r = rensRom(JSON.parse(hentRom(o.rom_id).data));
     const b = await lesJson(req);
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Gi oppsettet et navn.') : o.navn;
@@ -300,14 +302,14 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     db.prepare('UPDATE oppsett SET navn = ?, plasser = ?, laste = ?, endret = ? WHERE id = ?').run(navn, JSON.stringify(plasser), JSON.stringify(laste), A.naa(), o.id);
     return oppsettUt(hentOppsett(o.id));
   });
-  rute('DELETE', '/api/oppsett/:id', ({ meg, p }) => { krevLaerer(meg); db.prepare('DELETE FROM oppsett WHERE id = ?').run(hentOppsett(p.id).id); return { ok: true }; });
+  rute('DELETE', '/api/oppsett/:id', ({ meg, p }) => { const o = hentOppsett(p.id); krevKlasse(meg, o.klasse_id); db.prepare('DELETE FROM oppsett WHERE id = ?').run(o.id); return { ok: true }; });
 
   rute('GET', '/api/klasser/:id/regler', ({ meg, p }) => {
-    krevLaerer(meg);
+    krevKlasse(meg, p.id);
     return db.prepare('SELECT id, a, b FROM regler WHERE klasse_id = ? ORDER BY opprettet').all(p.id).map(r => ({ id: r.id, a: r.a, b: r.b }));
   });
   rute('POST', '/api/klasser/:id/regler', async ({ req, meg, p }) => {
-    krevLaerer(meg);
+    krevKlasse(meg, p.id);
     const b = await lesJson(req);
     if (!b.a || !b.b || b.a === b.b) feil(400, 'Velg to forskjellige elever.');
     if (!elevIKlasse(b.a, p.id) || !elevIKlasse(b.b, p.id)) feil(400, 'Begge elevene må være i klassen.');
@@ -316,7 +318,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     db.prepare('INSERT INTO regler (id, klasse_id, a, b, opprettet) VALUES (?, ?, ?, ?, ?)').run(id, p.id, b.a, b.b, A.naa());
     return { id, a: b.a, b: b.b };
   });
-  rute('DELETE', '/api/regler/:id', ({ meg, p }) => { krevLaerer(meg); db.prepare('DELETE FROM regler WHERE id = ?').run(p.id); return { ok: true }; });
+  rute('DELETE', '/api/regler/:id', ({ meg, p }) => {
+    const r = db.prepare('SELECT klasse_id FROM regler WHERE id = ?').get(p.id) || feil(404, 'Fant ikke regelen.');
+    krevKlasse(meg, r.klasse_id); db.prepare('DELETE FROM regler WHERE id = ?').run(p.id); return { ok: true };
+  });
 
   /* --- utstillinger (lærer) --- */
   // Ingen elevnavn går ut herfra – bare bildet/videoen, teksten og datoen.
@@ -384,6 +389,9 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     transaksjon(db, () => {
       db.prepare('UPDATE utstillinger SET tittel = ?, data = ?, endret = ? WHERE id = ?').run(tittel, JSON.stringify(data), A.naa(), u.id);
       if (Array.isArray(b.innhold)) {
+        const fraFor = new Set(db.prepare('SELECT fil FROM utstilling_innhold WHERE utstilling_id = ?').all(u.id).map(r => r.fil));
+        const eierKlasse = db.prepare('SELECT b.klasse_id FROM media m JOIN brukere b ON b.id = m.eier_id WHERE m.fil = ?');
+        for (const x of b.innhold) { const f = tekst(x?.fil, 80); if (!fraFor.has(f) && !harKlasse(meg, eierKlasse.get(f)?.klasse_id)) feil(403, 'Du kan bare legge til bilder fra dine egne klasser.'); }
         db.prepare('DELETE FROM utstilling_innhold WHERE utstilling_id = ?').run(u.id);
         const finnes = db.prepare(`SELECT 1 FROM media m WHERE m.fil = ? AND m.eier_id IN (SELECT id FROM brukere WHERE rolle = 'elev')
           AND EXISTS (SELECT 1 FROM logger l, json_each(l.data, '$.media') j WHERE l.levert IS NOT NULL AND json_extract(j.value, '$.fil') = m.fil)`);
@@ -405,7 +413,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   // Bilder og videoer å velge fra. Admin i testmodus ser også de eleven ikke har gitt lov til.
   rute('GET', '/api/utstilling-kandidater', ({ meg, url }) => {
     krevLaerer(meg);
-    const klasser = (url.searchParams.get('klasser') || '').split(',').filter(Boolean).slice(0, 20);
+    const klasser = (url.searchParams.get('klasser') || '').split(',').filter(Boolean).slice(0, 20).filter(k => harKlasse(meg, k));
     if (!klasser.length) return { kandidater: [], kanGiLov: meg.rolle === 'admin' && testmodus() };
     const fra = url.searchParams.get('fra') || '0000-00-00', til = url.searchParams.get('til') || '9999-99-99';
     const visAlle = meg.rolle === 'admin' && testmodus();
@@ -489,12 +497,18 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return { ok: true };
   });
 
+  /* --- tilgang: hvilke klasser en lærer ser (admin ser alle) --- */
+  const harKlasse = (meg, k) => meg.rolle === 'admin' || (!!k && !!db.prepare('SELECT 1 FROM laerer_klasser WHERE laerer_id = ? AND klasse_id = ?').get(meg.id, k));
+  const krevKlasse = (meg, k) => { krevLaerer(meg); if (!harKlasse(meg, k)) feil(403, 'Du har ikke tilgang til denne klassen.'); };
+  const mineKlasser = (meg) => meg.rolle === 'admin' ? null : db.prepare('SELECT klasse_id FROM laerer_klasser WHERE laerer_id = ?').all(meg.id).map(r => r.klasse_id);
+  const krevElevTilgang = (meg, e) => krevKlasse(meg, e.klasse_id);
+
   /* --- klasser (lærer) --- */
   rute('GET', '/api/klasser', ({ meg }) => {
     if (erLaerer(meg)) {
       return db.prepare(`SELECT k.*, (SELECT COUNT(*) FROM brukere b WHERE b.klasse_id = k.id AND b.status = 'aktiv') AS aktive,
         (SELECT COUNT(*) FROM brukere b WHERE b.klasse_id = k.id AND b.status = 'venter') AS venter FROM klasser k ORDER BY k.navn`).all()
-        .map(k => ({ ...klasseUt(k), aktive: k.aktive, venter: k.venter }));
+        .filter(k => harKlasse(meg, k.id)).map(k => ({ ...klasseUt(k), aktive: k.aktive, venter: k.venter }));
     }
     const k = meg.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').get(meg.klasse_id) : null;
     return k ? [{ id: k.id, navn: k.navn }] : [];
@@ -507,11 +521,12 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     let kode; do kode = A.nyKlassekode(); while (db.prepare('SELECT 1 FROM klasser WHERE kode = ?').get(kode));
     const id = A.nyId();
     db.prepare('INSERT INTO klasser (id, navn, skolear, kode, kode_aktiv, opprettet) VALUES (?, ?, ?, ?, 1, ?)').run(id, navn, tekst(b.skolear, 20), kode, A.naa());
+    if (meg.rolle === 'laerer') db.prepare('INSERT OR IGNORE INTO laerer_klasser (laerer_id, klasse_id) VALUES (?, ?)').run(meg.id, id);   // den som lager klassen, får tilgang
     return klasseUt(db.prepare('SELECT * FROM klasser WHERE id = ?').get(id));
   });
 
   rute('PATCH', '/api/klasser/:id', async ({ req, meg, p }) => {
-    krevLaerer(meg);
+    krevKlasse(meg, p.id);
     const k = db.prepare('SELECT * FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
     const b = await lesJson(req);
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Klassen må ha et navn.') : k.navn;
@@ -522,7 +537,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   });
 
   rute('POST', '/api/klasser/:id/ny-kode', ({ meg, p }) => {
-    krevLaerer(meg);
+    krevKlasse(meg, p.id);
     db.prepare('SELECT 1 FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
     let kode; do kode = A.nyKlassekode(); while (db.prepare('SELECT 1 FROM klasser WHERE kode = ?').get(kode));
     db.prepare('UPDATE klasser SET kode = ?, kode_aktiv = 1 WHERE id = ?').run(kode, p.id);
@@ -534,7 +549,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     krevLaerer(meg);
     const klasse = url.searchParams.get('klasse'), status = url.searchParams.get('status');
     let sql = "SELECT * FROM brukere WHERE rolle = 'elev'"; const arg = [];
-    if (klasse) { sql += ' AND klasse_id = ?'; arg.push(klasse); }
+    if (klasse) { krevKlasse(meg, klasse); sql += ' AND klasse_id = ?'; arg.push(klasse); }
+    else { const mine = mineKlasser(meg); if (mine) { sql += ` AND klasse_id IN (${mine.map(() => '?').join(',') || "''"})`; arg.push(...mine); } }
     if (status) { sql += ' AND status = ?'; arg.push(status); }
     return db.prepare(sql + ' ORDER BY navn COLLATE NOCASE').all(...arg).map(brukerUt);
   });
@@ -543,9 +559,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
 
   rute('POST', '/api/elever/:id/godkjenn', async ({ req, meg, p }) => {
     krevLaerer(meg);
-    const e = hentElev(p.id);
+    const e = hentElev(p.id); krevElevTilgang(meg, e);
     const b = await lesJson(req);
     const klasseId = b.klasseId ? (db.prepare('SELECT id FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.')).id : e.klasse_id;
+    krevKlasse(meg, klasseId);
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || e.navn : e.navn;
     db.prepare("UPDATE brukere SET status = 'aktiv', klasse_id = ?, navn = ?, godkjent_av = ?, godkjent = ? WHERE id = ?").run(klasseId, navn, meg.id, A.naa(), e.id);
     return brukerUt(hentElev(e.id));
@@ -553,7 +570,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
 
   rute('POST', '/api/elever/:id/avvis', ({ meg, p }) => {
     krevLaerer(meg);
-    const e = hentElev(p.id);
+    const e = hentElev(p.id); krevElevTilgang(meg, e);
     if (e.status !== 'venter') feil(400, 'Bare kontoer som venter på godkjenning kan avvises. Bruk «Steng» for andre.');
     slettElevbilde(e.id);
     db.prepare('DELETE FROM brukere WHERE id = ?').run(e.id);
@@ -562,10 +579,11 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
 
   rute('PATCH', '/api/elever/:id', async ({ req, meg, p }) => {
     krevLaerer(meg);
-    const e = hentElev(p.id);
+    const e = hentElev(p.id); krevElevTilgang(meg, e);
     const b = await lesJson(req);
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Eleven må ha et navn.') : e.navn;
     const klasseId = b.klasseId !== undefined ? (db.prepare('SELECT id FROM klasser WHERE id = ?').get(b.klasseId) || feil(400, 'Fant ikke klassen.')).id : e.klasse_id;
+    krevKlasse(meg, klasseId);
     let status = e.status;
     if (b.status !== undefined) {
       if (!['aktiv', 'stengt'].includes(b.status)) feil(400, 'Ugyldig status.');
@@ -579,7 +597,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
 
   rute('POST', '/api/elever/:id/nullstill-passord', ({ meg, p }) => {
     krevLaerer(meg);
-    const e = hentElev(p.id);
+    const e = hentElev(p.id); krevElevTilgang(meg, e);
     const nytt = A.midlertidigPassord();
     db.prepare('UPDATE brukere SET passord = ?, bytt_passord = 1 WHERE id = ?').run(A.hashPassord(nytt), e.id);
     A.slettAlleOkter(db, e.id);
@@ -589,7 +607,22 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   /* --- lærere (admin) --- */
   rute('GET', '/api/laerere', ({ meg }) => {
     krevAdmin(meg);
-    return db.prepare("SELECT * FROM brukere WHERE rolle IN ('admin','laerer') ORDER BY navn COLLATE NOCASE").all().map(brukerUt);
+    return db.prepare("SELECT * FROM brukere WHERE rolle IN ('admin','laerer') ORDER BY navn COLLATE NOCASE").all()
+      .map(b => ({ ...brukerUt(b), klasser: b.rolle === 'admin' ? null : db.prepare('SELECT klasse_id FROM laerer_klasser WHERE laerer_id = ?').all(b.id).map(r => r.klasse_id) }));
+  });
+
+  // Admin velger hvilke klasser en lærer har tilgang til
+  rute('PUT', '/api/laerere/:id/klasser', async ({ req, meg, p }) => {
+    krevAdmin(meg);
+    const l = db.prepare("SELECT * FROM brukere WHERE id = ? AND rolle = 'laerer'").get(p.id) || feil(404, 'Fant ikke læreren.');
+    const b = await lesJson(req);
+    const klasser = [...new Set((Array.isArray(b.klasser) ? b.klasser : []).filter(k => typeof k === 'string' && db.prepare('SELECT 1 FROM klasser WHERE id = ?').get(k)))];
+    transaksjon(db, () => {
+      db.prepare('DELETE FROM laerer_klasser WHERE laerer_id = ?').run(l.id);
+      const inn = db.prepare('INSERT INTO laerer_klasser (laerer_id, klasse_id) VALUES (?, ?)');
+      klasser.forEach(k => inn.run(l.id, k));
+    });
+    return { ok: true, klasser };
   });
 
   rute('POST', '/api/laerere', async ({ req, meg }) => {
@@ -627,14 +660,14 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const elev = url.searchParams.get('elev'), klasse = url.searchParams.get('klasse');
     if (!elev && !klasse) feil(400, 'Velg elev eller klasse.');
     let sql = `SELECT l.*, b.navn AS elev_navn FROM logger l JOIN brukere b ON b.id = l.elev_id WHERE l.levert IS NOT NULL`; const arg = [];
-    if (elev) { sql += ' AND l.elev_id = ?'; arg.push(elev); }
-    if (klasse) { sql += ' AND b.klasse_id = ?'; arg.push(klasse); }
+    if (elev) { krevElevTilgang(meg, hentElev(elev)); sql += ' AND l.elev_id = ?'; arg.push(elev); }
+    if (klasse) { krevKlasse(meg, klasse); sql += ' AND b.klasse_id = ?'; arg.push(klasse); }
     return db.prepare(sql + ' ORDER BY l.dato DESC, l.opprettet DESC').all(...arg).map(l => loggUt(l, true));
   });
 
   // Lærerens oversikt: status per elev i en klasse
   rute('GET', '/api/oversikt/:klasse', ({ meg, p }) => {
-    krevLaerer(meg);
+    krevKlasse(meg, p.klasse);
     return db.prepare(`SELECT b.id, b.navn, b.status,
         COUNT(l.id) AS levert, MAX(l.dato) AS siste, ROUND(AVG(json_extract(l.data, '$.vurdering')), 1) AS snitt,
         SUM(CASE WHEN l.id IS NOT NULL AND l.tilbakemelding IS NULL THEN 1 ELSE 0 END) AS utenTilbakemelding
@@ -697,6 +730,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     krevLaerer(meg);
     const l = db.prepare('SELECT * FROM logger WHERE id = ?').get(p.id);
     if (!l || !l.levert) feil(404, 'Fant ikke loggen.');
+    krevElevTilgang(meg, hentElev(l.elev_id));
     const b = await lesJson(req);
     const t = tekst(b.tekst, 3000);
     const tb = t ? JSON.stringify({ tekst: t, av: meg.id, avNavn: meg.navn, dato: new Date().toISOString().slice(0, 10) }) : null;
@@ -716,8 +750,9 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   // Læreren laster opp bilde av eleven. Krever at læreren bekrefter samtykke (X-Samtykke: ja).
   rute('POST', '/api/elever/:id/bilde', ({ req, meg, p }) => new Promise((ok, nei) => {
     if (!erLaerer(meg)) return nei(new Feil(403, 'Bare for lærere.'));
-    const e = db.prepare("SELECT id FROM brukere WHERE id = ? AND rolle = 'elev'").get(p.id);
+    const e = db.prepare("SELECT id, klasse_id FROM brukere WHERE id = ? AND rolle = 'elev'").get(p.id);
     if (!e) return nei(new Feil(404, 'Fant ikke eleven.'));
+    if (!harKlasse(meg, e.klasse_id)) return nei(new Feil(403, 'Du har ikke tilgang til denne klassen.'));
     if (req.headers['x-samtykke'] !== 'ja') return nei(new Feil(400, 'Bekreft at eleven har samtykket før du laster opp bildet.'));
     const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const ext = BILDETYPER[mime];
@@ -741,12 +776,15 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       ok({ ok: true, bilde: bildeUrl(e.id) });
     });
   }));
-  rute('DELETE', '/api/elever/:id/bilde', ({ meg, p }) => { krevLaerer(meg); return { ok: true, slettet: slettElevbilde(p.id) }; });
+  rute('DELETE', '/api/elever/:id/bilde', ({ meg, p }) => { krevElevTilgang(meg, hentElev(p.id)); return { ok: true, slettet: slettElevbilde(p.id) }; });
   // Eleven kan selv fjerne bildet (trekke samtykket)
   rute('DELETE', '/api/meg/bilde', ({ meg }) => { krevElev(meg); return { ok: true, slettet: slettElevbilde(meg.id) }; });
   // Bare lærere og eleven selv får se bildet
   rute('GET', '/api/elevbilde/:id', ({ meg, p, req, res }) => {
-    if (!erLaerer(meg) && meg.id !== p.id) feil(404, 'Fant ikke bildet.');
+    if (meg.id !== p.id) {
+      const e = db.prepare("SELECT klasse_id FROM brukere WHERE id = ? AND rolle = 'elev'").get(p.id);
+      if (!erLaerer(meg) || !e || !harKlasse(meg, e.klasse_id)) feil(404, 'Fant ikke bildet.');
+    }
     const r = db.prepare('SELECT * FROM elevbilder WHERE elev_id = ?').get(p.id) || feil(404, 'Fant ikke bildet.');
     sendFil(req, res, path.join(mediaMappe, path.basename(r.fil)), r.mime, r.bytes);
     return null;
@@ -807,7 +845,9 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const m = db.prepare('SELECT * FROM media WHERE fil = ?').get(p.fil) || feil(404, 'Fant ikke filen.');
     let lov = m.eier_id === meg.id;
     if (!lov && erLaerer(meg)) {
-      lov = !!db.prepare("SELECT 1 FROM logger, json_each(logger.data, '$.media') j WHERE logger.levert IS NOT NULL AND json_extract(j.value, '$.fil') = ?").get(m.fil);
+      const levert = !!db.prepare("SELECT 1 FROM logger, json_each(logger.data, '$.media') j WHERE logger.levert IS NOT NULL AND json_extract(j.value, '$.fil') = ?").get(m.fil);
+      const eier = db.prepare('SELECT klasse_id FROM brukere WHERE id = ?').get(m.eier_id);
+      lov = levert && (harKlasse(meg, eier?.klasse_id) || (m.utstilling === 1 && !!db.prepare('SELECT 1 FROM utstilling_innhold WHERE fil = ?').get(m.fil)));
     }
     if (!lov) feil(404, 'Fant ikke filen.');
     sendFil(req, res, path.join(mediaMappe, path.basename(m.fil)), m.mime, m.bytes);
