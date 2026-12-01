@@ -242,6 +242,7 @@ const IKON = {
   admin: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
   innst: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   konto: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  prosjekt: '<path d="M3 7h18v13H3z"/><path d="M8 7V4h8v3"/><path d="M3 12h18"/>',
   ut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'
 };
 const SIDER = {
@@ -250,6 +251,8 @@ const SIDER = {
   klasser: { navn: 'Klasser og elever', vis: erLaerer, tegn: () => visKlasser() },
   klassekart: { navn: 'Klassekart', vis: erLaerer, tegn: () => visKlassekart() },
   utstilling: { navn: 'Utstilling', vis: erLaerer, tegn: () => visUtstillinger() },
+  prosjekter: { navn: 'Prosjekter', vis: () => true, tegn: () => visProsjekter() },
+  oppgavetavle: { navn: 'Oppgavetavle', vis: () => true, tegn: () => visOppgavetavle() },
   laerere: { navn: 'Lærere', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
   server: { navn: 'Server', vis: () => meg.rolle === 'admin', tegn: () => visServer() },
   innstillinger: { navn: 'Innstillinger', vis: () => meg.rolle === 'admin', tegn: () => visInnstillinger() },
@@ -260,6 +263,7 @@ const SIDER = {
 const MODULER = [
   { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser', 'klassekart', 'utstilling'] },
   { id: 'elevmappe', navn: 'Elevmappe', ikon: 'bok', sider: ['oversikt', 'loggbok'] },
+  { id: 'prosjekt', navn: 'Prosjektledelse', ikon: 'prosjekt', sider: ['prosjekter', 'oppgavetavle'] },
   { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'server', 'oppdateringer', 'innstillinger'] }
 ];
 let lukkede = new Set();

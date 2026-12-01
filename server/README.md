@@ -23,6 +23,10 @@ Felles lagring, innlogging og loggbok for VEKTRA. Kjører på Node.js 22.13 elle
 
 **Ikke laget ennå:** Server-valget i PC-programmet, installasjon på vektraserver og felles moduler (oppgavetavle, prosjekter, HMS). Modulene flyttes over én og én.
 
+### Prosjektledelse (fra 2.0.0-alfa.17)
+Prosjekter og Oppgavetavle (Tavle, Gantt og Liste, med utskrift av tidsplan), som «Ledelse av prosjekter» i 1.22.
+Et prosjekt hører til én gruppe. Alle elevene i gruppa ser prosjektet og kan lage, flytte og endre oppgaver; bare lærere med tilgang til gruppa lager, endrer og sletter selve prosjektet. Tilgangen sjekkes mot elevens gruppe hver gang, så den følger eleven når hun flyttes til en annen gruppe. En gruppe med prosjekter kan ikke slettes.
+
 ### Utseende som VEKTRA 1.22
 Nettversjonen har samme ramme som PC-programmet: meny med moduler, søkefelt (Ctrl+K) for sider, elever, grupper og klasser, dato med ukenummer og sti over sidetittelen. Tilbake-knappen i nettleseren og på musa går til forrige side.
 

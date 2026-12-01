@@ -572,7 +572,117 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     krevAdmin(meg);
     const k = db.prepare('SELECT * FROM klasser WHERE id = ?').get(p.id) || feil(404, 'Fant ikke klassen.');
     if (k.type !== 'klasse' && db.prepare('SELECT 1 FROM brukere WHERE klasse_id = ?').get(k.id)) feil(409, 'Gruppa har elever (også tidligere elever eller elever som venter). Flytt eller slett dem først.');
+    if (db.prepare('SELECT 1 FROM prosjekter WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har prosjekter. Slett prosjektene eller flytt dem til en annen gruppe først.');
     db.prepare('DELETE FROM klasser WHERE id = ?').run(k.id);   // klassekart, regler og lærertilgang slettes automatisk
+    return { ok: true };
+  });
+
+  /* --- Prosjektledelse: prosjekter og oppgaver (oppgavetavle og Gantt) --- */
+  // Et prosjekt hører til én gruppe. Elevene i gruppa ser alt i prosjektet og kan lage og endre oppgaver.
+  // Bare lærere med tilgang til gruppa lager, endrer og sletter selve prosjektet.
+  const P_STATUS = ['Planlagt', 'Pågår', 'På vent', 'Ferdig'];
+  const KOLONNER = ['gjore', 'pagar', 'ferdig'];
+  const datoOk = (v) => { const t = tekst(v, 10); return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : ''; };
+  const serProsjekt = (meg, p) => p && (erLaerer(meg) ? harKlasse(meg, p.gruppe_id) : (meg.klasse_id === p.gruppe_id && !meg.arkivert));
+  const hentProsjekt = (meg, id) => { const p = db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id); if (!serProsjekt(meg, p)) feil(404, 'Fant ikke prosjektet.'); return p; };
+  // hvem kan være ansvarlig: elevene i gruppa og lærerne som har tilgang til gruppa (admin alltid)
+  const personerFor = (gruppe) => [
+    ...db.prepare("SELECT id, navn, 'elev' AS rolle FROM brukere WHERE rolle = 'elev' AND klasse_id = ? AND status = 'aktiv' AND arkivert = 0 ORDER BY navn COLLATE NOCASE").all(gruppe),
+    ...db.prepare(`SELECT id, navn, rolle FROM brukere WHERE status = 'aktiv' AND (rolle = 'admin' OR (rolle = 'laerer' AND id IN (SELECT laerer_id FROM laerer_klasser WHERE klasse_id = ?))) ORDER BY navn COLLATE NOCASE`).all(gruppe)
+  ].map(x => ({ id: x.id, navn: x.navn, rolle: x.rolle }));
+  const ansvarligOk = (gruppe, id) => { const v = tekst(id, 40); if (!v) return null; if (!personerFor(gruppe).some(x => x.id === v)) feil(400, 'Den ansvarlige må være elev i gruppa eller lærer.'); return v; };
+  const prosjektUt = (p) => ({ id: p.id, gruppeId: p.gruppe_id, navn: p.navn, beskrivelse: p.beskrivelse, ansvarlig: p.ansvarlig || '', start: p.start, frist: p.frist, status: p.status, opprettet: p.opprettet, endret: p.endret });
+  const oppgaveUt = (o) => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, beskrivelse: o.beskrivelse, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist, kolonne: o.kolonne, fremdrift: o.fremdrift, endret: o.endret });
+  // Prosjektet går til «Pågår» når en oppgave startes, og til «Ferdig» når alle er ferdige (som i 1.22)
+  function oppdaterProsjektStatus(pid) {
+    const p = db.prepare('SELECT status FROM prosjekter WHERE id = ?').get(pid);
+    if (!p || p.status === 'På vent') return;
+    const o = db.prepare('SELECT kolonne FROM oppgaver WHERE prosjekt_id = ?').all(pid);
+    if (!o.length) return;
+    let ny = p.status;
+    if (o.every(x => x.kolonne === 'ferdig')) ny = 'Ferdig';
+    else if (o.some(x => x.kolonne !== 'gjore')) ny = 'Pågår';
+    else if (p.status === 'Ferdig') ny = 'Pågår';
+    if (ny !== p.status) db.prepare('UPDATE prosjekter SET status = ? WHERE id = ?').run(ny, pid);
+  }
+  rute('GET', '/api/prosjekter', ({ meg }) => {
+    let liste = db.prepare('SELECT * FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, p));
+    const ider = liste.map(p => p.id);
+    const oppgaver = ider.length ? db.prepare(`SELECT * FROM oppgaver WHERE prosjekt_id IN (${ider.map(() => '?').join(',')}) ORDER BY opprettet`).all(...ider) : [];
+    const grupper = [...new Set(liste.map(p => p.gruppe_id))];
+    // grupper læreren kan lage prosjekter i
+    const mineGrupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id)) : [];
+    const personer = {};
+    for (const g of new Set([...grupper, ...mineGrupper.map(k => k.id)])) personer[g] = personerFor(g);
+    const gruppeNavn = Object.fromEntries(db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe'").all().filter(k => grupper.includes(k.id) || mineGrupper.some(m => m.id === k.id)).map(k => [k.id, k.navn]));
+    return { prosjekter: liste.map(prosjektUt), oppgaver: oppgaver.map(oppgaveUt), personer, grupper: gruppeNavn, kanLage: erLaerer(meg), mineGrupper };
+  });
+  const lesProsjekt = (b, gammel) => {
+    const navn = b.navn !== undefined ? tekst(b.navn, 100) : gammel?.navn;
+    if (!navn) feil(400, 'Prosjektet må ha et navn.');
+    const status = b.status !== undefined ? (P_STATUS.includes(b.status) ? b.status : feil(400, 'Ugyldig status.')) : (gammel?.status || 'Planlagt');
+    let start = b.start !== undefined ? datoOk(b.start) : (gammel?.start || ''), frist = b.frist !== undefined ? datoOk(b.frist) : (gammel?.frist || '');
+    if (start && frist && frist < start) frist = start;
+    return { navn, status, start, frist, beskrivelse: b.beskrivelse !== undefined ? tekst(b.beskrivelse, 4000) : (gammel?.beskrivelse || '') };
+  };
+  rute('POST', '/api/prosjekter', async ({ req, meg }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    const gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe);
+    const v = lesProsjekt(b), id = A.nyId(), t = A.naa();
+    db.prepare('INSERT INTO prosjekter (id, gruppe_id, navn, beskrivelse, ansvarlig, start, frist, status, av, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, gruppe, v.navn, v.beskrivelse, ansvarligOk(gruppe, b.ansvarlig), v.start, v.frist, v.status, meg.id, t, t);
+    return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id));
+  });
+  rute('PUT', '/api/prosjekter/:id', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const g = hentProsjekt(meg, p.id), b = await lesJson(req);
+    const gruppe = b.gruppeId !== undefined ? finnGruppe(tekst(b.gruppeId, 40)) : g.gruppe_id; krevKlasse(meg, gruppe);
+    const v = lesProsjekt(b, g);
+    const ansvarlig = b.ansvarlig !== undefined ? ansvarligOk(gruppe, b.ansvarlig) : g.ansvarlig;
+    db.prepare('UPDATE prosjekter SET gruppe_id = ?, navn = ?, beskrivelse = ?, ansvarlig = ?, start = ?, frist = ?, status = ?, endret = ? WHERE id = ?')
+      .run(gruppe, v.navn, v.beskrivelse, ansvarlig, v.start, v.frist, v.status, A.naa(), g.id);
+    return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(g.id));
+  });
+  rute('DELETE', '/api/prosjekter/:id', ({ meg, p }) => {
+    krevLaerer(meg);
+    const g = hentProsjekt(meg, p.id);
+    db.prepare('DELETE FROM prosjekter WHERE id = ?').run(g.id);   // oppgavene slettes automatisk
+    return { ok: true };
+  });
+  const lesOppgave = (b, gammel, gruppe) => {
+    const tittel = b.tittel !== undefined ? tekst(b.tittel, 200) : gammel?.tittel;
+    if (!tittel) feil(400, 'Oppgaven må ha et navn.');
+    const kolonne = b.kolonne !== undefined ? (KOLONNER.includes(b.kolonne) ? b.kolonne : feil(400, 'Ugyldig status.')) : (gammel?.kolonne || 'gjore');
+    let fremdrift = b.fremdrift !== undefined ? Math.round(Math.max(0, Math.min(100, Number(b.fremdrift) || 0)) / 10) * 10 : (gammel?.fremdrift ?? 0);
+    let start = b.start !== undefined ? datoOk(b.start) : (gammel?.start || ''), frist = b.frist !== undefined ? datoOk(b.frist) : (gammel?.frist || '');
+    if (start && frist && frist < start) frist = start;
+    const ansvarlig = b.ansvarlig !== undefined ? ansvarligOk(gruppe, b.ansvarlig) : (gammel?.ansvarlig || null);
+    return { tittel, kolonne, fremdrift, start, frist, ansvarlig, beskrivelse: b.beskrivelse !== undefined ? tekst(b.beskrivelse, 4000) : (gammel?.beskrivelse || '') };
+  };
+  rute('POST', '/api/oppgaver', async ({ req, meg }) => {
+    const b = await lesJson(req);
+    const pr = hentProsjekt(meg, tekst(b.prosjektId, 40));
+    const v = lesOppgave(b, null, pr.gruppe_id), id = A.nyId(), t = A.naa();
+    db.prepare('INSERT INTO oppgaver (id, prosjekt_id, tittel, beskrivelse, ansvarlig, start, frist, kolonne, fremdrift, av, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, pr.id, v.tittel, v.beskrivelse, v.ansvarlig, v.start, v.frist, v.kolonne, v.fremdrift, meg.id, t, t);
+    oppdaterProsjektStatus(pr.id);
+    return oppgaveUt(db.prepare('SELECT * FROM oppgaver WHERE id = ?').get(id));
+  });
+  const hentOppgave = (meg, id) => { const o = db.prepare('SELECT * FROM oppgaver WHERE id = ?').get(id) || feil(404, 'Fant ikke oppgaven.'); hentProsjekt(meg, o.prosjekt_id); return o; };
+  rute('PUT', '/api/oppgaver/:id', async ({ req, meg, p }) => {
+    const o = hentOppgave(meg, p.id), b = await lesJson(req);
+    const pr = b.prosjektId !== undefined ? hentProsjekt(meg, tekst(b.prosjektId, 40)) : hentProsjekt(meg, o.prosjekt_id);
+    const v = lesOppgave(b, o, pr.gruppe_id);
+    db.prepare('UPDATE oppgaver SET prosjekt_id = ?, tittel = ?, beskrivelse = ?, ansvarlig = ?, start = ?, frist = ?, kolonne = ?, fremdrift = ?, endret = ? WHERE id = ?')
+      .run(pr.id, v.tittel, v.beskrivelse, v.ansvarlig, v.start, v.frist, v.kolonne, v.fremdrift, A.naa(), o.id);
+    oppdaterProsjektStatus(pr.id); if (pr.id !== o.prosjekt_id) oppdaterProsjektStatus(o.prosjekt_id);
+    return oppgaveUt(db.prepare('SELECT * FROM oppgaver WHERE id = ?').get(o.id));
+  });
+  rute('DELETE', '/api/oppgaver/:id', ({ meg, p }) => {
+    const o = hentOppgave(meg, p.id);
+    db.prepare('DELETE FROM oppgaver WHERE id = ?').run(o.id);
+    oppdaterProsjektStatus(o.prosjekt_id);
     return { ok: true };
   });
 
@@ -998,6 +1108,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/web.css': [path.join(__dirname, 'web', 'web.css'), 'text/css; charset=utf-8'],
     '/utstilling.js': [path.join(__dirname, 'web', 'utstilling.js'), 'text/javascript; charset=utf-8'],
     '/klassekart.js': [path.join(__dirname, 'web', 'klassekart.js'), 'text/javascript; charset=utf-8'],
+    '/prosjekter.js': [path.join(__dirname, 'web', 'prosjekter.js'), 'text/javascript; charset=utf-8'],
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };

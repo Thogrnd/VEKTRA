@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 7;
+const SKJEMA_VERSJON = 8;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -158,6 +158,39 @@ function apneDb(dataMappe) {
   // og én klasse (stamklasse_id). Det som fantes fra før, blir grupper.
   if (!kolonner('klasser').includes('type')) db.exec("ALTER TABLE klasser ADD COLUMN type TEXT NOT NULL DEFAULT 'gruppe';");
   if (!kolonner('brukere').includes('stamklasse_id')) db.exec('ALTER TABLE brukere ADD COLUMN stamklasse_id TEXT REFERENCES klasser(id) ON DELETE SET NULL;');
+  // --- versjon 8: Prosjektledelse. Et prosjekt hører til én gruppe; alle elever i gruppa ser det.
+  // Flyttes en elev til en annen gruppe, følger tilgangen med (den sjekkes mot elevens gruppe hver gang).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS prosjekter (
+      id TEXT PRIMARY KEY,
+      gruppe_id TEXT NOT NULL REFERENCES klasser(id),
+      navn TEXT NOT NULL,
+      beskrivelse TEXT NOT NULL DEFAULT '',
+      ansvarlig TEXT,
+      start TEXT NOT NULL DEFAULT '',
+      frist TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Planlagt',
+      av TEXT,
+      opprettet TEXT NOT NULL,
+      endret TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS prosjekter_gruppe ON prosjekter(gruppe_id);
+    CREATE TABLE IF NOT EXISTS oppgaver (
+      id TEXT PRIMARY KEY,
+      prosjekt_id TEXT NOT NULL REFERENCES prosjekter(id) ON DELETE CASCADE,
+      tittel TEXT NOT NULL,
+      beskrivelse TEXT NOT NULL DEFAULT '',
+      ansvarlig TEXT,
+      start TEXT NOT NULL DEFAULT '',
+      frist TEXT NOT NULL DEFAULT '',
+      kolonne TEXT NOT NULL DEFAULT 'gjore' CHECK (kolonne IN ('gjore','pagar','ferdig')),
+      fremdrift INTEGER NOT NULL DEFAULT 0,
+      av TEXT,
+      opprettet TEXT NOT NULL,
+      endret TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS oppgaver_prosjekt ON oppgaver(prosjekt_id);
+  `);
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }

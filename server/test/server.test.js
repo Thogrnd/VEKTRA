@@ -503,3 +503,48 @@ test('grupper og klasser: eleven velger klasse ved registrering, klassekart for 
   assert.equal((await admin.del('/api/klasser/' + k2.id)).status, 200);
   assert.equal((await admin.get(`/api/elever?klasse=${g.id}`)).data[0].stamklasseId, null);
 });
+
+test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen følger eleven til ny gruppe', async () => {
+  const gA = (await admin.post('/api/klasser', { navn: 'Prosjektgruppe A' })).data;
+  const gB = (await admin.post('/api/klasser', { navn: 'Prosjektgruppe B' })).data;
+  const ny = async (navn, g) => {
+    const k = klient();
+    await k.post('/api/registrer', { navn, epost: `${navn.toLowerCase()}@prosjekt.no`, klassekode: g.kode, passord: 'passord-123' });
+    const e = (await admin.get(`/api/elever?klasse=${g.id}&status=venter`)).data.find(x => x.navn === navn);
+    await admin.post(`/api/elever/${e.id}/godkjenn`, {});
+    await k.post('/api/logginn', { epost: `${navn.toLowerCase()}@prosjekt.no`, passord: 'passord-123' });
+    return { k, id: e.id };
+  };
+  const a = await ny('Anna', gA), b = await ny('Bjarne', gB);
+  // elev kan ikke lage prosjekt
+  assert.equal((await a.k.post('/api/prosjekter', { navn: 'X', gruppeId: gA.id })).status, 403);
+  const p = (await admin.post('/api/prosjekter', { navn: 'Båser', gruppeId: gA.id, ansvarlig: a.id, start: '2026-12-01', frist: '2026-11-01' })).data;
+  assert.equal(p.frist, '2026-12-01');   // frist før start blir lik start
+  // ansvarlig må være i gruppa
+  assert.equal((await admin.put('/api/prosjekter/' + p.id, { ansvarlig: b.id })).status, 400);
+  // Anna ser prosjektet, Bjarne ikke
+  assert.deepEqual((await a.k.get('/api/prosjekter')).data.prosjekter.map(x => x.navn), ['Båser']);
+  assert.equal((await b.k.get('/api/prosjekter')).data.prosjekter.length, 0);
+  // Anna lager og flytter oppgaver; prosjektstatus følger
+  const o = (await a.k.post('/api/oppgaver', { prosjektId: p.id, tittel: 'Kappe stendere', ansvarlig: a.id })).data;
+  assert.equal(o.kolonne, 'gjore');
+  assert.equal((await b.k.put('/api/oppgaver/' + o.id, { kolonne: 'pagar' })).status, 404);
+  assert.equal((await a.k.put('/api/oppgaver/' + o.id, { kolonne: 'pagar', fremdrift: 40 })).data.fremdrift, 40);
+  assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter[0].status, 'Pågår');
+  await a.k.put('/api/oppgaver/' + o.id, { kolonne: 'ferdig', fremdrift: 100 });
+  assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter[0].status, 'Ferdig');
+  // elev kan ikke endre eller slette prosjektet
+  assert.equal((await a.k.put('/api/prosjekter/' + p.id, { navn: 'Hei' })).status, 403);
+  assert.equal((await a.k.del('/api/prosjekter/' + p.id)).status, 403);
+  // flytt Anna til gruppe B: hun mister prosjektet, Bjarne... fortsatt ikke
+  await admin.patch(`/api/elever/${a.id}`, { klasseId: gB.id });
+  assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter.length, 0);
+  assert.equal((await a.k.put('/api/oppgaver/' + o.id, { kolonne: 'gjore' })).status, 404);
+  // flytt Bjarne til gruppe A: han får prosjektet
+  await admin.patch(`/api/elever/${b.id}`, { klasseId: gA.id });
+  assert.equal((await b.k.get('/api/prosjekter')).data.prosjekter.length, 1);
+  // gruppe med prosjekt kan ikke slettes; prosjekt slettes med oppgavene
+  assert.equal((await admin.del('/api/klasser/' + gA.id)).status, 409);
+  assert.equal((await admin.del('/api/prosjekter/' + p.id)).status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM oppgaver WHERE prosjekt_id = ?').get(p.id).n, 0);
+});
