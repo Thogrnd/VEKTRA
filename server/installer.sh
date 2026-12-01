@@ -91,7 +91,9 @@ gronn "OK"
 steg "Setter opp sikkerhetskopi hver natt kl. 02 (vektra-kopi.timer)"
 command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null
 install -d -m 700 /var/lib/vektra-kopi
-install -m 644 "$KODE/server/drift/vektra-kopi.service" "$KODE/server/drift/vektra-kopi.timer" /etc/systemd/system/
+install -m 644 "$KODE/server/drift/vektra-kopi.service" "$KODE/server/drift/vektra-kopi.timer" "$KODE/server/drift/vektra-usbmount.service" /etc/systemd/system/
+install -m 644 "$KODE/server/drift/99-vektra-kopi.rules" /etc/udev/rules.d/
+udevadm control --reload >/dev/null 2>&1 || true
 systemctl daemon-reload
 systemctl enable --now vektra-kopi.timer >/dev/null 2>&1
 gronn "OK – USB-disken settes opp med:  sudo vektra-usb"

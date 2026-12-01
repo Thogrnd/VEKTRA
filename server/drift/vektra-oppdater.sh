@@ -22,6 +22,50 @@ json() {  # json(fil, nøkkel1, verdi1, …) – skriver trygg JSON som VEKTRA l
 skriv() { json "$STATUS" status "$1" melding "$2" tid "$(date -Iseconds)"; }   # vises under Admin → Oppdateringer
 versjon() { json "$DATA/versjon.json" sha "$(git -C "$KODE" rev-parse HEAD)" melding "$(git -C "$KODE" log -1 --format=%s)" dato "$(git -C "$KODE" log -1 --format=%cI)"; }
 
+drift() {
+# hjelpekommandoene og vakt-tjenestene oppdaterer seg selv
+install -m 755 "$KODE/server/drift/vektra-oppdater.sh" /usr/local/bin/vektra-oppdater
+[ -f "$KODE/server/drift/vektra-kopi.sh" ] && install -m 755 "$KODE/server/drift/vektra-kopi.sh" /usr/local/bin/vektra-kopi
+[ -f "$KODE/server/drift/vektra-usb.sh" ] && install -m 755 "$KODE/server/drift/vektra-usb.sh" /usr/local/bin/vektra-usb
+ENDRET=0
+for f in vektra-oppdater.service vektra-oppdater.path vektra-kopi.service vektra-kopi.timer vektra-usbmount.service; do
+  [ -f "$KODE/server/drift/$f" ] || continue
+  cmp -s "$KODE/server/drift/$f" "/etc/systemd/system/$f" || { install -m 644 "$KODE/server/drift/$f" /etc/systemd/system/; ENDRET=1; }
+done
+if [ "$ENDRET" = 1 ]; then
+  systemctl daemon-reload
+  systemctl enable --now vektra-kopi.timer >/dev/null 2>&1 || true
+fi
+# USB-disken monteres av seg selv når den kobles til (udev-regel)
+if [ -f "$KODE/server/drift/99-vektra-kopi.rules" ] && ! cmp -s "$KODE/server/drift/99-vektra-kopi.rules" /etc/udev/rules.d/99-vektra-kopi.rules; then
+  install -m 644 "$KODE/server/drift/99-vektra-kopi.rules" /etc/udev/rules.d/
+  udevadm control --reload >/dev/null 2>&1 || true
+fi
+# er disken koblet til, men ikke montert, monteres den nå
+if grep -q "LABEL=vektra-kopi" /etc/fstab 2>/dev/null && blkid -L vektra-kopi >/dev/null 2>&1; then
+  systemctl start vektra-usbmount.service >/dev/null 2>&1 || true
+fi
+
+systemctl restart vektra
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  curl -fsS http://127.0.0.1:3000/api/status >/dev/null 2>&1 && break; sleep 1
+done
+if curl -fsS http://127.0.0.1:3000/api/status >/dev/null 2>&1; then
+  TEKST="$(git -C "$KODE" log -1 --format='%h %s')"
+  if [ "$FORRIGE" = "$NY" ]; then skriv ok "VEKTRA var allerede på denne versjonen ($TEKST)."
+  elif [ "$MODUS" = "tilbake" ]; then skriv ok "Gikk tilbake til: $TEKST"
+  else skriv ok "Oppdatert til: $TEKST"; fi
+  echo "VEKTRA kjører: $TEKST"
+else
+  skriv feil "VEKTRA startet ikke. Prøv «Gå tilbake til forrige versjon», eller se loggen med: journalctl -u vektra -n 50"
+  echo "VEKTRA startet ikke. Se: journalctl -u vektra -n 50"; exit 1
+fi
+}
+
+# «drift»: bare oppsett av hjelpekommandoer, vakt-tjenester og USB-montering, og omstart.
+# Kjøres av den nye versjonen av dette skriptet rett etter at den er hentet (se nederst).
+if [ "$MODUS" = "drift" ]; then FORRIGE="${VEKTRA_FORRIGE:-}"; NY="${VEKTRA_NY:-}"; MODUS="${VEKTRA_MODUS:-oppdater}"; drift; exit 0; fi
+
 if [ "$MODUS" = "lapp" ]; then
   MODUS="$(cat "$DATA/oppdater-na" 2>/dev/null | tr -dc 'a-z')"; rm -f "$DATA/oppdater-na"
   [ "$MODUS" = "tilbake" ] || MODUS="oppdater"
@@ -55,31 +99,7 @@ if [ -n "$FORRIGE" ] && [ "$FORRIGE" != "$NY" ]; then
 fi
 versjon
 
-# hjelpekommandoene og vakt-tjenestene oppdaterer seg selv
+# installer den nye versjonen av dette skriptet og la den gjøre resten,
+# så nye vakt-tjenester og regler kommer med allerede ved denne oppdateringen
 install -m 755 "$KODE/server/drift/vektra-oppdater.sh" /usr/local/bin/vektra-oppdater
-[ -f "$KODE/server/drift/vektra-kopi.sh" ] && install -m 755 "$KODE/server/drift/vektra-kopi.sh" /usr/local/bin/vektra-kopi
-[ -f "$KODE/server/drift/vektra-usb.sh" ] && install -m 755 "$KODE/server/drift/vektra-usb.sh" /usr/local/bin/vektra-usb
-ENDRET=0
-for f in vektra-oppdater.service vektra-oppdater.path vektra-kopi.service vektra-kopi.timer; do
-  [ -f "$KODE/server/drift/$f" ] || continue
-  cmp -s "$KODE/server/drift/$f" "/etc/systemd/system/$f" || { install -m 644 "$KODE/server/drift/$f" /etc/systemd/system/; ENDRET=1; }
-done
-if [ "$ENDRET" = 1 ]; then
-  systemctl daemon-reload
-  systemctl enable --now vektra-kopi.timer >/dev/null 2>&1 || true
-fi
-
-systemctl restart vektra
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  curl -fsS http://127.0.0.1:3000/api/status >/dev/null 2>&1 && break; sleep 1
-done
-if curl -fsS http://127.0.0.1:3000/api/status >/dev/null 2>&1; then
-  TEKST="$(git -C "$KODE" log -1 --format='%h %s')"
-  if [ "$FORRIGE" = "$NY" ]; then skriv ok "VEKTRA var allerede på denne versjonen ($TEKST)."
-  elif [ "$MODUS" = "tilbake" ]; then skriv ok "Gikk tilbake til: $TEKST"
-  else skriv ok "Oppdatert til: $TEKST"; fi
-  echo "VEKTRA kjører: $TEKST"
-else
-  skriv feil "VEKTRA startet ikke. Prøv «Gå tilbake til forrige versjon», eller se loggen med: journalctl -u vektra -n 50"
-  echo "VEKTRA startet ikke. Se: journalctl -u vektra -n 50"; exit 1
-fi
+VEKTRA_FORRIGE="$FORRIGE" VEKTRA_NY="$NY" VEKTRA_MODUS="$MODUS" exec /usr/local/bin/vektra-oppdater drift

@@ -1,0 +1,8 @@
+[Unit]
+Description=VEKTRA – monter USB-disken for sikkerhetskopi når den kobles til
+# Startes av udev-regelen 99-vektra-kopi.rules når disken med etiketten vektra-kopi dukker opp
+# (også når serveren starter og disken blir klar for sent for fstab, eller når pluggen har vært ute).
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mountpoint -q /mnt/vektra-kopi || { mkdir -p /mnt/vektra-kopi; mount /mnt/vektra-kopi; }'

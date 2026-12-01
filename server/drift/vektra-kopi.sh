@@ -76,6 +76,10 @@ else
 fi
 
 # 2) USB-disken (bare hvis den er koblet til og montert)
+# Er disken koblet til, men ikke montert (f.eks. etter omstart eller at pluggen har vært ute), monteres den nå.
+if ! mountpoint -q "$USB" 2>/dev/null && [ -z "${VEKTRA_TEST:-}" ] && grep -q "LABEL=vektra-kopi" /etc/fstab 2>/dev/null && blkid -L vektra-kopi >/dev/null 2>&1; then
+  mkdir -p "$USB"; mount "$USB" 2>/dev/null && echo "USB-disken var ikke montert – montert nå."
+fi
 if mountpoint -q "$USB" 2>/dev/null || [ -n "${VEKTRA_TEST_USB:-}" ]; then
   if str="$(lag_kopi "$USB/vektra" "$BEHOLD_USB")"; then
     status usb ok "Kopi tatt på USB-disken ($str, de siste $BEHOLD_USB dagene beholdes)."

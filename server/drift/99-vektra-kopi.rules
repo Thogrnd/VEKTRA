@@ -1,0 +1,2 @@
+# VEKTRA: monter USB-disken for sikkerhetskopi (etikett vektra-kopi) med en gang den kobles til
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="vektra-kopi", TAG+="systemd", ENV{SYSTEMD_WANTS}+="vektra-usbmount.service"
