@@ -46,9 +46,21 @@ async function api(metode, sti, body) {
   const h = {};
   if (metode !== 'GET') h['X-VEKTRA'] = '1';
   if (body !== undefined) h['Content-Type'] = 'application/json';
+  // Korte brudd i forbindelsen (f.eks. via Funnel) skal ikke merkes: forespørsler som trygt kan sendes på nytt
+  // (alt unntatt POST, som kan lage noe to ganger) prøves igjen opptil 3 ganger. Henting som henger, avbrytes etter 20 s.
+  const forsok = metode === 'POST' ? [0] : [0, 600, 1500, 3500];
   let r;
-  try { r = await fetch('/api' + sti, { method: metode, headers: h, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' }); }
-  catch { throw new ApiFeil(0, 'Får ikke kontakt med VEKTRA-serveren. Sjekk nettet og prøv igjen.'); }
+  for (let i = 0; i < forsok.length; i++) {
+    if (forsok[i]) await new Promise(ok => setTimeout(ok, forsok[i]));
+    const stopp = new AbortController();
+    const tidsfrist = metode === 'GET' ? setTimeout(() => stopp.abort(), 20000) : null;
+    try { r = await fetch('/api' + sti, { method: metode, headers: h, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', signal: stopp.signal }); }
+    catch { r = null; }
+    finally { clearTimeout(tidsfrist); }
+    // 502/503/504 betyr at serveren ikke svarte (f.eks. under en oppdatering): prøv igjen
+    if (r && !(r.status >= 502 && r.status <= 504 && i < forsok.length - 1)) break;
+  }
+  if (!r) throw new ApiFeil(0, 'Får ikke kontakt med VEKTRA-serveren. Sjekk nettet og prøv igjen.');
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401 && meg && sti !== '/logginn') { meg = null; visInngang('logginn', 'Du er logget ut. Logg inn på nytt.'); }
