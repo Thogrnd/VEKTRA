@@ -9,6 +9,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { apneDb, transaksjon } = require('./db');
 const A = require('./auth');
 
@@ -71,9 +72,15 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     deler.push(utloper ? `Expires=${new Date(utloper).toUTCString()}` : 'Max-Age=0');
     res.setHeader('Set-Cookie', deler.join('; '));
   };
+  // svar fra API-et komprimeres (gzip) når de er større enn 1 kB og nettleseren tåler det
   const send = (res, kode, data) => {
-    const tekst = JSON.stringify(data);
-    res.writeHead(kode, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    const tekst = Buffer.from(JSON.stringify(data));
+    const hode = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding' };
+    if (res.vektraGzip && tekst.length > 1024) {
+      res.writeHead(kode, { ...hode, 'Content-Encoding': 'gzip' });
+      return res.end(zlib.gzipSync(tekst, { level: 6 }));
+    }
+    res.writeHead(kode, hode);
     res.end(tekst);
   };
   const lesJson = (req) => new Promise((ok, nei) => {
@@ -1453,15 +1460,35 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };
+  // Filene leses inn og komprimeres én gang når serveren starter (de endres bare ved oppdatering, som starter serveren på nytt).
+  // index.html får ?v=<sjekksum> på hver fil, så nettleseren kan huske filene til neste versjon.
+  const FILER = {};
+  const lagFil = (sti, innhold, type) => {
+    const etag = '"' + crypto.createHash('sha1').update(innhold).digest('base64url').slice(0, 16) + '"';
+    FILER[sti] = { innhold, type, etag, gzip: type.startsWith('image/') ? null : zlib.gzipSync(innhold, { level: 9 }) };
+  };
+  function lesFiler() {
+    for (const [sti, [fil, type]] of Object.entries(STATISK)) if (sti !== '/') { try { lagFil(sti, fs.readFileSync(fil), type); } catch {} }
+    try {
+      let html = fs.readFileSync(STATISK['/'][0], 'utf8');
+      html = html.replace(/(src|href)="([a-z]+\.(?:js|css|png))"/g, (m, attr, navn) => FILER['/' + navn] ? `${attr}="${navn}?v=${FILER['/' + navn].etag.slice(1, -1)}"` : m);
+      lagFil('/', Buffer.from(html), STATISK['/'][1]);
+    } catch {}
+  }
+  lesFiler();
   const CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-  function sendStatisk(req, res, sti) {
-    const f = STATISK[sti];
+  function sendStatisk(req, res, sti, url) {
+    const f = FILER[sti];
     if (!f || (req.method !== 'GET' && req.method !== 'HEAD')) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Fant ikke siden.'); }
-    fs.readFile(f[0], (e, innhold) => {
-      if (e) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Fant ikke siden.'); }
-      res.writeHead(200, { 'Content-Type': f[1], 'Content-Security-Policy': CSP, 'Cache-Control': 'no-cache' });
-      res.end(req.method === 'HEAD' ? undefined : innhold);
-    });
+    // med riktig ?v= kan nettleseren huske fila lenge; ellers spør den hver gang (og får 304 hvis den er uendret)
+    const versjonert = sti !== '/' && url.searchParams.get('v') === f.etag.slice(1, -1);
+    const hode = { 'Content-Type': f.type, 'Content-Security-Policy': CSP, 'ETag': f.etag, 'Vary': 'Accept-Encoding',
+      'Cache-Control': versjonert ? 'public, max-age=31536000, immutable' : 'no-cache' };
+    if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, hode); return res.end(); }
+    const gz = f.gzip && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
+    const kropp = gz ? f.gzip : f.innhold;
+    res.writeHead(200, { ...hode, ...(gz ? { 'Content-Encoding': 'gzip' } : {}), 'Content-Length': kropp.length });
+    res.end(req.method === 'HEAD' ? undefined : kropp);
   }
 
   /* ---------- forespørsler ---------- */
@@ -1470,8 +1497,9 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const url = new URL(req.url, 'http://vektra');
+    res.vektraGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
     try {
-      if (!url.pathname.startsWith('/api/')) return sendStatisk(req, res, url.pathname);
+      if (!url.pathname.startsWith('/api/')) return sendStatisk(req, res, url.pathname, url);
       const r = ruter.find(x => x.metode === req.method && x.re.test(url.pathname));
       if (!r) feil(404, 'Ukjent adresse.');
       // beskyttelse mot forespørsler fra andre nettsider: alt som endrer noe må ha X-VEKTRA-hodet
