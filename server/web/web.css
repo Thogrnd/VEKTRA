@@ -270,3 +270,10 @@ span.ri-chip{cursor:default}
   #kk-utskrift .sideskift{break-before:page;page-break-before:always}
 }
 .hr-hoyre .matrise{max-width:440px}
+@media print{
+  #kk-utskrift .ut-tavle{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  #kk-utskrift .ut-kolhode{font-weight:700;font-size:13px;border-bottom:3px solid;padding-bottom:4px;margin-bottom:8px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #kk-utskrift .ut-lapp{border:1px solid #bbb;border-left:4px solid;border-radius:6px;padding:6px 8px;margin-bottom:6px;font-size:12px;break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #kk-utskrift .ut-smaa{color:#555;font-size:11px;margin-top:2px}
+}
+@media print{#kk-utskrift b,#kk-utskrift strong,#kk-utskrift td,#kk-utskrift th{color:#111}}

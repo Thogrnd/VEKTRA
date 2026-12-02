@@ -245,6 +245,7 @@ async function visOppgavetavle() {
           <td>${fristTekst(o.frist, o.kolonne === 'ferdig')}</td><td>${o.start && o.frist ? dagerMellom(o.start, o.frist) + 1 : '–'}</td><td>${st(kol ? kol[1] : '', { gjore: 'ny', pagar: 'pa', ferdig: 'ok' }[o.kolonne])}</td><td>${fremdriftBar(oppgFremdrift(o), KOL_FARGE[o.kolonne] || '#5b8cff')}</td><td>${risikoMerke(o) || '<span class="smaa">Ingen</span>'}</td></tr>`; }).join('')}
     </tbody></table></div>` : '<div class="tom">Ingen oppgaver ennå.</div>';
     $$('tr[data-o]', inn).forEach(tr => tr.onclick = () => redigerOppgave(PL.oppgaver.find(o => o.id === tr.dataset.o)));
+    leggTilSkrivUt(inn, () => skrivUtOppgaveliste(liste), liste.length);
     return;
   }
 
@@ -257,6 +258,7 @@ async function visOppgavetavle() {
         <div class="oppg-frem" title="Fremdrift ${oppgFremdrift(o)} %"><div class="bar"><span style="width:${oppgFremdrift(o)}%;background:${KOL_FARGE[k]}"></span></div><span>${oppgFremdrift(o)} %</span></div>${risikoMerke(o)}</div>`; }).join('')}
       <button class="lenkeknapp ny-her" data-kol="${k}">+ Legg til</button></div>`;
   }).join('')}</div>`;
+  leggTilSkrivUt(inn, () => skrivUtTavle(oppg), oppg.length);
   $$('.ny-her', inn).forEach(b => b.onclick = () => redigerOppgave(null, b.dataset.kol, { prosjektId: lpFilter || undefined }));
   $$('.oppg', inn).forEach(k => k.onclick = () => redigerOppgave(PL.oppgaver.find(o => o.id === k.dataset.o)));
   let dras = null;
@@ -461,6 +463,34 @@ function skrivUtTidsplan(v) {
       <tbody>${rader || `<tr><td colspan="${2 + ansvKol}">Ingen oppgaver i perioden.</td></tr>`}</tbody></table>
     <div class="meta" style="margin-top:6px">En pil i enden av en stolpe betyr at prosjektet eller oppgaven fortsetter utenfor perioden (▶ etter, ◀ før). Lørdag og søndag er ikke med.</div></div>`);
 }
+/* ---------- Utskrift av tavla og lista (følger prosjektvalget) ---------- */
+function leggTilSkrivUt(inn, fn, antall) {
+  inn.insertAdjacentHTML('afterbegin', `<div class="verktoylinje" style="justify-content:flex-end;margin-top:-6px"><button class="btn sek liten" id="skriv-lp" ${antall ? '' : 'disabled'}>Skriv ut …</button></div>`);
+  $('#skriv-lp', inn).onclick = fn;
+}
+const lpUtvalg = () => lpFilter ? `Prosjekt: ${PL.prosjekter.find(p => p.id === lpFilter)?.navn || ''}` : 'Alle prosjekter';
+const utRisiko = (o) => { const m = PL.risikoMerker?.[o.id]; return m && m.rader ? `${rBoks(m.for)} → ${rBoks(m.etter)}` : ''; };
+const utFrem = (o) => `<div style="display:flex;align-items:center;gap:6px"><div style="flex:1;height:6px;border:1px solid #999;border-radius:3px;overflow:hidden"><div style="height:100%;width:${oppgFremdrift(o)}%;background:${KOL_FARGE[o.kolonne]};-webkit-print-color-adjust:exact;print-color-adjust:exact"></div></div><span>${oppgFremdrift(o)} %</span></div>`;
+function skrivUtTavle(oppg) {
+  plSkrivUt(`<h1>Oppgavetavle</h1><div class="meta">${esc(lpUtvalg())} · ${oppg.length} oppgaver · skrevet ut ${visDato(idag())}</div>
+    <div class="ut-tavle">${KOLONNER.map(([k, navn]) => {
+      const her = oppg.filter(o => o.kolonne === k).sort((a, b) => (oppgSlutt(a) || '9').localeCompare(oppgSlutt(b) || '9'));
+      return `<div class="ut-kol"><div class="ut-kolhode" style="border-color:${KOL_FARGE[k]}">${navn} (${her.length})</div>
+        ${her.map(o => { const p = PL.prosjekter.find(x => x.id === o.prosjektId); return `<div class="ut-lapp" style="border-left-color:${p ? prosjektFarge(p) : KOL_FARGE[k]}">
+          <b>${esc(o.tittel)}</b><div class="ut-smaa">${esc(p ? p.navn : '')}${o.ansvarlig ? ' · ' + esc(personNavn(o.ansvarlig)) : ''}</div>
+          ${o.start || o.frist ? `<div class="ut-smaa">${visDato(o.start)} – ${visDato(o.frist)}</div>` : ''}
+          ${utFrem(o)}${utRisiko(o) ? `<div class="ut-smaa" style="margin-top:3px">Risiko ${utRisiko(o)}</div>` : ''}</div>`; }).join('') || '<div class="ut-smaa">Ingen</div>'}</div>`;
+    }).join('')}</div>`);
+}
+function skrivUtOppgaveliste(liste) {
+  plSkrivUt(`<h1>Oppgaveliste</h1><div class="meta">${esc(lpUtvalg())} · ${liste.length} oppgaver · skrevet ut ${visDato(idag())}</div>
+    <table class="ri-tab"><thead><tr><th>Oppgave</th><th>Prosjekt</th><th>Ansvarlig</th><th>Start</th><th>Slutt</th><th>Dager</th><th>Status</th><th style="width:120px">Fremdrift</th><th>Risiko før → etter</th></tr></thead><tbody>
+    ${liste.map(o => { const p = PL.prosjekter.find(x => x.id === o.prosjektId); const kol = KOLONNER.find(k => k[0] === o.kolonne);
+      return `<tr><td><b>${esc(o.tittel)}</b></td><td>${esc(p ? p.navn : '–')}</td><td>${esc(personNavn(o.ansvarlig) || '–')}</td><td>${visDato(o.start)}</td><td>${visDato(o.frist)}</td>
+        <td>${o.start && o.frist ? dagerMellom(o.start, o.frist) + 1 : '–'}</td><td>${kol ? kol[1] : ''}</td><td>${utFrem(o)}</td><td>${utRisiko(o) || '–'}</td></tr>`; }).join('')}
+    </tbody></table>`);
+}
+
 /* Utskrift i liggende A4 (bruker samme utskriftsområde som klassekartet) */
 function plSkrivUt(html) {
   let so = $('#pl-side'); if (!so) { so = document.createElement('style'); so.id = 'pl-side'; document.head.appendChild(so); }
