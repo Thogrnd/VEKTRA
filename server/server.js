@@ -1005,6 +1005,71 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return null;
   });
 
+  /* --- Oversikt (forsiden): alt hentes i én forespørsel, så forsiden blir rask også via Funnel --- */
+  const isoUke = (iso) => { const d = new Date(iso + 'T12:00:00Z'); const dag = d.getUTCDay() || 7; d.setUTCDate(d.getUTCDate() + 4 - dag); const aar = d.getUTCFullYear(); return aar + '-' + Math.ceil(((d - Date.UTC(aar, 0, 1)) / 86400000 + 1) / 7); };
+  const iDag = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+  const dagerTil = (iso) => Math.round((new Date(iso + 'T12:00:00Z') - new Date(iDag() + 'T12:00:00Z')) / 86400000);
+  rute('GET', '/api/forside', ({ meg, url }) => {
+    const idag = iDag();
+    const fristListe = (liste) => liste.filter(f => f.dato && dagerTil(f.dato) <= 21).sort((a, b) => a.dato.localeCompare(b.dato)).slice(0, 8);
+    const radSone = (r, v) => r.sone || v.sone;
+    if (!erLaerer(meg)) {
+      const g = meg.klasse_id;
+      const prosjekter = g ? db.prepare("SELECT * FROM prosjekter WHERE gruppe_id = ?").all(g) : [];
+      const pNavn = Object.fromEntries(prosjekter.map(p => [p.id, p.navn]));
+      const oppgaver = prosjekter.length ? db.prepare(`SELECT * FROM oppgaver WHERE ansvarlig = ? AND kolonne != 'ferdig' AND prosjekt_id IN (${prosjekter.map(() => '?').join(',')}) ORDER BY CASE WHEN frist = '' THEN 1 ELSE 0 END, frist`).all(meg.id, ...prosjekter.map(p => p.id)) : [];
+      const vurderinger = db.prepare('SELECT * FROM risiko ORDER BY dato DESC').all().filter(rv => serRisiko(meg, rv));
+      const avvik = g ? db.prepare("SELECT * FROM avvik WHERE gruppe_id = ? AND status != 'Lukket' ORDER BY dato DESC").all(g) : [];
+      const logger = db.prepare('SELECT levert, tilbakemelding, dato FROM logger WHERE elev_id = ?').all(meg.id);
+      const siste = logger.filter(l => l.tilbakemelding).map(l => ({ ...JSON.parse(l.tilbakemelding), loggDato: l.dato })).sort((a, b) => (b.dato || '').localeCompare(a.dato || ''))[0] || null;
+      return { rolle: 'elev', gruppe: g ? db.prepare('SELECT navn FROM klasser WHERE id = ?').get(g)?.navn : '',
+        oppgaver: oppgaver.map(o => ({ id: o.id, tittel: o.tittel, prosjekt: pNavn[o.prosjekt_id] || '', kolonne: o.kolonne, fremdrift: o.fremdrift, frist: o.frist })),
+        vurderinger: vurderinger.slice(0, 6).map(rv => ({ id: rv.id, tittel: rv.tittel, status: rv.status, kommentar: rv.kommentar, maks: Math.max(0, ...JSON.parse(rv.rader).map(x => (+x.s || 0) * (+x.k || 0))) })),
+        avvik: { apne: avvik.length, hoy: avvik.filter(a => a.alvor === 'Høy').length, mine: avvik.filter(a => a.ansvarlig === meg.id).map(a => ({ id: a.id, kode: a.kode, tittel: a.tittel, frist: a.frist, status: a.status })) },
+        loggbok: { antall: logger.length, levert: logger.filter(l => l.levert).length, sisteTilbakemelding: siste } };
+    }
+    // lærer: gruppene hun har tilgang til, eller én valgt
+    let grupper = db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id));
+    const mineGrupper = grupper;
+    const valgt = url.searchParams.get('gruppe');
+    if (valgt && grupper.some(g => g.id === valgt)) grupper = grupper.filter(g => g.id === valgt);
+    const G = grupper.map(g => g.id);
+    const iG = (kol) => G.length ? `${kol} IN (${G.map(() => '?').join(',')})` : '0';
+    const elever = db.prepare(`SELECT status FROM brukere WHERE rolle = 'elev' AND arkivert = 0 AND ${iG('klasse_id')}`).all(...G);
+    const prosjekter = db.prepare(`SELECT * FROM prosjekter WHERE ${iG('gruppe_id')}`).all(...G);
+    const aktive = prosjekter.filter(p => p.status !== 'Ferdig');
+    const pIder = prosjekter.map(p => p.id);
+    const oppgaver = pIder.length ? db.prepare(`SELECT * FROM oppgaver WHERE prosjekt_id IN (${pIder.map(() => '?').join(',')})`).all(...pIder) : [];
+    const pNavn = Object.fromEntries(prosjekter.map(p => [p.id, p.navn]));
+    const avvik = db.prepare(`SELECT * FROM avvik WHERE ${iG('gruppe_id')}`).all(...G);
+    const apneAvvik = avvik.filter(a => a.status !== 'Lukket');
+    const vurderinger = db.prepare(`SELECT * FROM risiko WHERE ${iG('gruppe_id')} ORDER BY dato DESC, opprettet DESC`).all(...G);
+    const tiltak = vurderinger.flatMap(v => JSON.parse(v.rader).filter(r => (r.tiltak || '').trim()).map(r => ({ r, v })));
+    const apneTiltak = tiltak.filter(x => !x.r.utfort);
+    const perSone = {}; apneTiltak.forEach(x => { const sn = radSone(x.r, x.v); perSone[sn] = (perSone[sn] || 0) + 1; });
+    const utenTb = db.prepare(`SELECT COUNT(*) AS n FROM logger l JOIN brukere b ON b.id = l.elev_id WHERE l.levert IS NOT NULL AND l.tilbakemelding IS NULL AND b.arkivert = 0 AND ${iG('b.klasse_id')}`).get(...G).n;
+    // avvik per uke de siste 8 ukene
+    const uker = []; for (let i = 7; i >= 0; i--) { const d = new Date(idag + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - i * 7); uker.push(isoUke(d.toISOString().slice(0, 10))); }
+    const avvikUke = uker.map(u => avvik.filter(a => a.dato && isoUke(a.dato) === u).length);
+    const navn = (id) => id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(id)?.navn || '') : '';
+    return { rolle: 'laerer', mineGrupper, valgt: valgt && grupper.length === 1 ? valgt : '',
+      tall: { elever: elever.filter(e => e.status !== 'venter').length, venter: elever.filter(e => e.status === 'venter').length, grupper: grupper.length,
+        aktive: aktive.length, forsinket: aktive.filter(p => p.frist && p.frist < idag).length,
+        avvik: apneAvvik.length, avvikHoy: apneAvvik.filter(a => a.alvor === 'Høy').length,
+        tiltak: tiltak.length, apneTiltak: apneTiltak.length },
+      venterPaa: { elever: elever.filter(e => e.status === 'venter').length, logger: utenTb, risiko: vurderinger.filter(v => v.status === 'Levert').length,
+        avvik: apneAvvik.filter(a => a.ansvarlig === meg.id).length },
+      perSone,
+      frister: fristListe([
+        ...aktive.map(p => ({ dato: p.frist, t: p.navn, type: 'Prosjekt', side: 'prosjekter' })),
+        ...oppgaver.filter(o => o.kolonne !== 'ferdig').map(o => ({ dato: o.frist, t: o.tittel + (pNavn[o.prosjekt_id] ? ' · ' + pNavn[o.prosjekt_id] : ''), type: 'Oppgave', side: 'oppgavetavle' })),
+        ...apneAvvik.map(a => ({ dato: a.frist, t: 'Avvik: ' + a.tittel, type: 'Avvik', side: 'avvik' }))]),
+      vurderinger: vurderinger.slice(0, 5).map(v => ({ id: v.id, tittel: v.tittel, status: v.status, sone: v.sone, hele: !!v.hele_gruppa,
+        med: v.hele_gruppa ? 'Hele gruppa' : medListe(v.id).map(x => x.navn).join(', ') || navn(v.eier_id),
+        maks: Math.max(0, ...JSON.parse(v.rader).map(x => (+x.s || 0) * (+x.k || 0))) })),
+      avvikUker: { uker: uker.map(u => +u.split('-')[1]), antall: avvikUke } };
+  });
+
   /* --- elever (lærer) --- */
   rute('GET', '/api/elever', ({ meg, url }) => {
     krevLaerer(meg);
@@ -1457,6 +1522,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/prosjekter.js': [path.join(__dirname, 'web', 'prosjekter.js'), 'text/javascript; charset=utf-8'],
     '/risiko.js': [path.join(__dirname, 'web', 'risiko.js'), 'text/javascript; charset=utf-8'],
     '/avvik.js': [path.join(__dirname, 'web', 'avvik.js'), 'text/javascript; charset=utf-8'],
+    '/forside.js': [path.join(__dirname, 'web', 'forside.js'), 'text/javascript; charset=utf-8'],
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };

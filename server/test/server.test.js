@@ -643,3 +643,24 @@ test('Avvik: hele gruppa ser dem, den som meldte retter mens åpent, lærer og a
   await admin.post(`/api/admin/elever/${a.id}/slett`, { avvik: true });
   assert.equal((await admin.get('/api/avvik')).data.avvik.some(x => x.id === av.id), false);
 });
+
+test('Oversikt (forsiden): lærer får tall og «venter på deg», elev får egne oppgaver', async () => {
+  const r = await admin.get('/api/forside');
+  assert.equal(r.status, 200);
+  assert.equal(r.data.rolle, 'laerer');
+  for (const k of ['elever', 'venter', 'aktive', 'forsinket', 'avvik', 'apneTiltak']) assert.equal(typeof r.data.tall[k], 'number');
+  assert.equal(r.data.avvikUker.antall.length, 8);
+  const g = (await admin.post('/api/klasser', { navn: 'Forsidegruppe' })).data;
+  const k = klient();
+  await k.post('/api/registrer', { navn: 'Frida', epost: 'frida@forside.no', klassekode: g.kode, passord: 'passord-123' });
+  assert.equal((await admin.get('/api/forside?gruppe=' + g.id)).data.venterPaa.elever, 1);
+  const e = (await admin.get(`/api/elever?klasse=${g.id}&status=venter`)).data[0];
+  await admin.post(`/api/elever/${e.id}/godkjenn`, {});
+  await k.post('/api/logginn', { epost: 'frida@forside.no', passord: 'passord-123' });
+  const p = (await admin.post('/api/prosjekter', { navn: 'Hytte', gruppeId: g.id })).data;
+  await admin.post('/api/oppgaver', { prosjektId: p.id, tittel: 'Måle opp', ansvarlig: e.id, frist: '2026-12-10' });
+  const f = (await k.get('/api/forside')).data;
+  assert.equal(f.rolle, 'elev');
+  assert.deepEqual(f.oppgaver.map(o => o.tittel), ['Måle opp']);
+  assert.equal(f.gruppe, 'Forsidegruppe');
+});

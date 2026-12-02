@@ -35,6 +35,9 @@ Vurderingen hører til gruppa til den som laget den. En vurdering læreren lager
 Under Prosjektledelse, med samme skjema og liste som Arbeidsmiljø › Avvik i 1.22 (tittel, type, sted, alvorlighetsgrad, inntraff, beskrivelse, merkelapper, forslag til tiltak, ansvarlig, frist, oppfølging, bilder som vedlegg, ID AV-ÅÅÅÅ-n, utskrift).
 Avviket hører til gruppa til den som meldte det, og hele gruppa ser det. Den som meldte, retter registreringen mens det er åpent. Lærerne og den som er ansvarlig for tiltaket, følger opp (status og utført tiltak). Bildene lagres som filer på serveren.
 
+### Oversikt (forsiden, fra 2.0.0-beta.3)
+Første side etter innlogging, øverst i menyen. Lærere ser nøkkeltall, «Venter på deg» (elever som venter, leverte logger uten tilbakemelding, leverte risikovurderinger, avvik der læreren er ansvarlig), åpne risikotiltak per sone, kommende frister, siste risikovurderinger og avvik siste 8 uker, med gruppevelger. Elever ser egne oppgaver, egne risikovurderinger, gruppas avvik og loggboka. Alt hentes i én forespørsel (`GET /api/forside`).
+
 ### Utseende som VEKTRA 1.22
 Nettversjonen har samme ramme som PC-programmet: meny med moduler, søkefelt (Ctrl+K) for sider, elever, grupper og klasser, dato med ukenummer og sti over sidetittelen. Tilbake-knappen i nettleseren og på musa går til forrige side.
 

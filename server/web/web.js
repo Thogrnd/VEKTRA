@@ -255,8 +255,8 @@ async function startApp() {
   $('#dato').classList.remove('skjul');
   hent('/status').then(s => { $('#ver').textContent = s.versjon; }).catch(() => {});
   if (meg.byttPassord) { $('#innhold').innerHTML = ''; $('#nav').innerHTML = ''; return visByttPassord(true); }
-  aktiv = location.hash.slice(1) || (erLaerer() ? 'oversikt' : 'loggbok');
-  if (!SIDER[aktiv] || !SIDER[aktiv].vis()) aktiv = erLaerer() ? 'oversikt' : 'loggbok';
+  aktiv = location.hash.slice(1) || 'hjem';
+  if (!SIDER[aktiv] || !SIDER[aktiv].vis()) aktiv = 'hjem';
   await tegnMeny(); visSide();
 }
 /* «tirsdag 1. desember · uke 49», som i PC-programmet */
@@ -265,6 +265,7 @@ function ukenr(d) { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d
 function toppDato() { const d = new Date(); return `${DAGER[d.getDay()]} ${d.getDate()}. ${MND[d.getMonth()]} · uke ${ukenr(d)}`; }
 
 const IKON = {
+  hjem: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
   bok: '<path d="M4 4h11a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4z"/><path d="M8 4v16"/>',
   oversikt: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   klasse: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 4 6"/>',
@@ -277,6 +278,7 @@ const IKON = {
 };
 const SIDER = {
   loggbok: { navn: 'Min loggbok', vis: () => meg.rolle === 'elev', tegn: () => visMinLoggbok() },
+  hjem: { navn: 'Oversikt', vis: () => true, tegn: () => visForside() },
   oversikt: { navn: 'Elevoversikt', vis: erLaerer, tegn: () => visOversikt() },
   klasser: { navn: 'Klasser og elever', vis: erLaerer, tegn: () => visKlasser() },
   klassekart: { navn: 'Klassekart', vis: erLaerer, tegn: () => visKlassekart() },
@@ -318,7 +320,8 @@ async function tegnMeny(oppfrisk = false) {
     : id === 'admin' && varsler.length ? `<span class="tall varsel" title="${esc(varsler.map(v => v.tekst).join(' '))}">!</span>` : '';
   const pil = '<svg class="pil" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
   const moduler = MODULER.map(m => ({ ...m, sider: m.sider.filter(id => SIDER[id].vis()) })).filter(m => m.sider.length);
-  $('#nav').innerHTML = `<div class="seksjon">Moduler</div>` +
+  $('#nav').innerHTML = `<button class="mi ${aktiv === 'hjem' ? 'aktiv' : ''}" data-side="hjem"><svg viewBox="0 0 24 24">${IKON.hjem}</svg><span class="lbl">Oversikt</span></button>
+    <div class="seksjon">Moduler</div>` +
     moduler.map(m => {
       const apen = !lukkede.has(m.id) || m.sider.includes(aktiv);
       return `<button class="mi modul ${apen ? 'apen' : ''}" data-modul="${m.id}"><svg viewBox="0 0 24 24">${IKON[m.ikon]}</svg><span class="lbl">${esc(m.navn)}</span>${tall(m.id)}${pil}</button>
@@ -339,7 +342,7 @@ async function tegnMeny(oppfrisk = false) {
 function visSide() { $('#innhold').innerHTML = '<div class="tom">Laster …</div>'; SIDER[aktiv].tegn(); window.scrollTo(0, 0); $('#innhold').scrollTop = 0; }
 function gaaTil(id) { if (!SIDER[id] || !SIDER[id].vis()) return; aktiv = id; if (location.hash.slice(1) !== id) history.pushState(null, '', '#' + id); tegnMeny(); visSide(); }   // pushState: tilbake-knappen på musa virker
 const modulFor = (id) => MODULER.find(m => m.sider.includes(id));
-const stiTekst = () => modulFor(aktiv)?.navn || (aktiv === 'konto' ? 'Konto' : '');
+const stiTekst = () => modulFor(aktiv)?.navn || (aktiv === 'konto' ? 'Konto' : '');   // forsiden har ingen sti
 
 /* ============ Søk i VEKTRA (sider, elever, grupper og klasser) ============ */
 let sokData = null;

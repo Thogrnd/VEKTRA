@@ -16,9 +16,9 @@ const avPersonNavn = (gruppe, id) => (AV.personer[gruppe] || []).find(p => p.id 
 async function avHent() { const r = await prov(() => hent('/avvik')); if (r) AV = r; return !!r; }
 
 /* smultring (som i 1.22): fordeling på status */
-function avSmultring(deler, senter, under) {
+function avSmultring(deler, senter, under, tomTekst = 'Ingen avvik ennå.') {
   const tot = deler.reduce((a, d) => a + d.v, 0);
-  if (!tot) return '<div class="tom">Ingen avvik ennå.</div>';
+  if (!tot) return `<div class="tom">${tomTekst}</div>`;
   const r = 70, c = 2 * Math.PI * r, gap = deler.filter(d => d.v).length > 1 ? 6 : 0; let off = 0;
   const buer = deler.filter(d => d.v).map(d => {
     const l = d.v / tot * c - gap;

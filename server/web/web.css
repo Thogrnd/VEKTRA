@@ -277,3 +277,6 @@ span.ri-chip{cursor:default}
   #kk-utskrift .ut-smaa{color:#555;font-size:11px;margin-top:2px}
 }
 @media print{#kk-utskrift b,#kk-utskrift strong,#kk-utskrift td,#kk-utskrift th{color:#111}}
+/* Oversikt (forsiden) */
+.kort.s6{grid-column:span 6}
+@media (max-width:1150px){.kort.s6{grid-column:span 12}}
