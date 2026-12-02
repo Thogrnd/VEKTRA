@@ -287,6 +287,7 @@ const SIDER = {
   oppgavetavle: { navn: 'Oppgavetavle', vis: () => true, tegn: () => visOppgavetavle() },
   risiko: { navn: 'Risikovurderinger', vis: () => true, tegn: () => visRisikoSide() },
   avvik: { navn: 'Avvik', vis: () => true, tegn: () => visAvvik() },
+  hms: { navn: 'HMS-sjekkliste', vis: () => true, tegn: () => visHms() },
   laerere: { navn: 'Lærere', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
   server: { navn: 'Server', vis: () => meg.rolle === 'admin', tegn: () => visServer() },
   innstillinger: { navn: 'Innstillinger', vis: () => meg.rolle === 'admin', tegn: () => visInnstillinger() },
@@ -297,7 +298,7 @@ const SIDER = {
 const MODULER = [
   { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser', 'klassekart', 'utstilling'] },
   { id: 'elevmappe', navn: 'Elevmappe', ikon: 'bok', sider: ['oversikt', 'loggbok'] },
-  { id: 'prosjekt', navn: 'Prosjektledelse', ikon: 'prosjekt', sider: ['prosjekter', 'oppgavetavle', 'risiko', 'avvik'] },
+  { id: 'prosjekt', navn: 'Prosjektledelse', ikon: 'prosjekt', sider: ['prosjekter', 'oppgavetavle', 'risiko', 'avvik', 'hms'] },
   { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'server', 'oppdateringer', 'innstillinger'] }
 ];
 let lukkede = new Set();

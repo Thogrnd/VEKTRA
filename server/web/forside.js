@@ -15,15 +15,19 @@ const FS_IKON = {
 const hilsen = () => { const h = new Date().getHours(); return h < 10 ? 'God morgen' : h < 17 ? 'God dag' : 'God kveld'; };
 const nokkelKort = (tittel, tall, tekst, ikon, kl, farge, mal) => `<div class="kort s3 ${kl}" style="--kc:${farge}"><div class="nokkel" data-mal="${mal}"><div class="ik"><svg viewBox="0 0 24 24">${FS_IKON[ikon]}</svg></div>
   <div><div class="smaa">${tittel}</div><div class="stor">${tall}</div><div class="smaa">${tekst}</div></div></div></div>`;
-function fsLinje(tall, etiketter, farge) {
-  const maks = Math.max(1, ...tall), b = 1000, h = 150, n = tall.length;
+function fsLinje(tall, etiketter, farge, tall2 = null, farge2 = '') {
+  const maks = Math.max(1, ...tall, ...(tall2 || [])), b = 1000, h = 150, n = tall.length;
   const x = i => 40 + i * (b - 80) / (n - 1), y = v => h - 24 - v / maks * (h - 50);
-  const pkt = tall.map((v, i) => `${x(i)},${y(v)}`).join(' ');
-  return `<svg viewBox="0 0 ${b} ${h}" style="width:100%;height:auto;max-height:170px;display:block" aria-label="Avvik per uke">
-    <polyline points="${pkt}" fill="none" stroke="${farge}" stroke-width="2.5" stroke-linejoin="round" style="filter:drop-shadow(0 0 5px ${farge})"/>
-    ${tall.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${farge}"/>${v ? `<text x="${x(i)}" y="${y(v) - 8}" text-anchor="middle" font-size="13" fill="currentColor">${v}</text>` : ''}`).join('')}
+  const linje = (T, f, dy) => `<polyline points="${T.map((v, i) => `${x(i)},${y(v)}`).join(' ')}" fill="none" stroke="${f}" stroke-width="2.5" stroke-linejoin="round" style="filter:drop-shadow(0 0 5px ${f})"/>
+    ${T.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${f}"/>${v ? `<text x="${x(i)}" y="${y(v) + dy}" text-anchor="middle" font-size="13" fill="${f}">${v}</text>` : ''}`).join('')}`;
+  return `<svg viewBox="0 0 ${b} ${h}" style="width:100%;height:auto;max-height:170px;display:block" aria-label="Avvik og HMS-kontroller per uke">
+    ${tall2 ? linje(tall2, farge2, 18) : ''}${linje(tall, farge, -8)}
     ${etiketter.map((t, i) => `<text x="${x(i)}" y="${h - 3}" text-anchor="middle" font-size="13" fill="var(--muted)">${t}</text>`).join('')}</svg>`;
 }
+const fsUkeKort = (r) => { const sum = t => t.reduce((a, b) => a + b, 0), k = r.avvikUker.kontroller || [];
+  return kort('Avvik og HMS-kontroller siste 8 uker', `<div style="display:flex;gap:22px;flex-wrap:wrap"><div class="punkt"><i style="background:var(--pink);box-shadow:0 0 8px var(--pink)"></i><b>${sum(r.avvikUker.antall)}</b>&nbsp;avvik meldt</div>
+    <div class="punkt"><i style="background:var(--green);box-shadow:0 0 8px var(--green)"></i><b>${sum(k)}</b>&nbsp;HMS-kontroller</div></div>
+    ${fsLinje(r.avvikUker.antall, r.avvikUker.uker.map((u, i) => (i === 0 ? 'Uke ' : '') + u), '#ff3d7f', k.length ? k : null, '#3ee08f')}`, 's12 oransje'); };
 const fristCelle = (dato) => { const n = dagerTil(dato); return n < 0 ? `${visDato(dato)} ${st(`${-n} d over`, 'hoy')}` : n <= 3 ? `${visDato(dato)} ${st(n === 0 ? 'i dag' : `om ${n} d`, 'pa')}` : visDato(dato); };
 
 async function visForside() {
@@ -58,8 +62,7 @@ function forsideLaerer(r) {
         ${r.vurderinger.map(x => `<tr class="klikk" data-v="${x.id}" style="cursor:pointer"><td><b>${esc(x.tittel || 'Uten tittel')}</b><div class="smaa">${esc(x.med)}</div></td>
           <td>${hrBoks(x.maks)}</td><td>${st(x.status, R_STATUS_KL[x.status] || 'ny')}</td></tr>`).join('')}</tbody></table></div>`
         : '<div class="tom">Ingen risikovurderinger ennå.</div>', 's6 lilla')}
-      ${kort('Avvik siste 8 uker', `<div class="punkt"><i style="background:var(--pink);box-shadow:0 0 8px var(--pink)"></i><b>${r.avvikUker.antall.reduce((a, b) => a + b, 0)}</b>&nbsp;avvik meldt</div>
-        ${fsLinje(r.avvikUker.antall, r.avvikUker.uker.map((u, i) => (i === 0 ? 'Uke ' : '') + u), '#ff3d7f')}`, 's12 oransje')}
+      ${fsUkeKort(r)}
     </div>`;
   const gv = $('#fs-gruppe');
   if (gv) gv.onchange = () => { fsGruppe = gv.value; try { localStorage.setItem('vektra.fsgruppe', fsGruppe); } catch {} visForside(); };

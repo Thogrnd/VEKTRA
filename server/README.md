@@ -35,6 +35,10 @@ Vurderingen hører til gruppa til den som laget den. En vurdering læreren lager
 Under Prosjektledelse, med samme skjema og liste som Arbeidsmiljø › Avvik i 1.22 (tittel, type, sted, alvorlighetsgrad, inntraff, beskrivelse, merkelapper, forslag til tiltak, ansvarlig, frist, oppfølging, bilder som vedlegg, ID AV-ÅÅÅÅ-n, utskrift).
 Avviket hører til gruppa til den som meldte det, og hele gruppa ser det. Den som meldte, retter registreringen mens det er åpent. Lærerne og den som er ansvarlig for tiltaket, følger opp (status og utført tiltak). Bildene lagres som filer på serveren.
 
+### HMS-sjekkliste (fra 2.0.0-beta.4)
+Under Prosjektledelse, som Arbeidsmiljø › HMS-sjekkliste i 1.22. Hver gruppe har sin egen sjekkliste, og bare lærerne endrer punktene (standardlista fra 1.22 eller kopi fra en annen gruppe kan legges inn med ett klikk).
+Elever og lærere gjør kontroller (dato, sted, hva som er i orden, kommentar), og hele gruppa ser dem. Punkter som ikke er i orden, kan meldes som avvik med én gang (type HMS-avvik, merket «HMS-kontroll»). Tom sjekkliste og kontrollene kan skrives ut. Forsiden viser HMS-kontroller per uke sammen med avvikene.
+
 ### Oversikt (forsiden, fra 2.0.0-beta.3)
 Første side etter innlogging, øverst i menyen. Lærere ser nøkkeltall, «Venter på deg» (elever som venter, leverte logger uten tilbakemelding, leverte risikovurderinger, avvik der læreren er ansvarlig), åpne risikotiltak per sone, kommende frister, siste risikovurderinger og avvik siste 8 uker, med gruppevelger. Elever ser egne oppgaver, egne risikovurderinger, gruppas avvik og loggboka. Alt hentes i én forespørsel (`GET /api/forside`).
 

@@ -492,9 +492,9 @@ function skrivUtOppgaveliste(liste) {
 }
 
 /* Utskrift i liggende A4 (bruker samme utskriftsområde som klassekartet) */
-function plSkrivUt(html) {
+function plSkrivUt(html, { staaende = false } = {}) {
   let so = $('#pl-side'); if (!so) { so = document.createElement('style'); so.id = 'pl-side'; document.head.appendChild(so); }
-  so.textContent = '@media print{@page{size:A4 landscape;margin:10mm}}';
+  so.textContent = `@media print{@page{size:A4 ${staaende ? 'portrait' : 'landscape'};margin:10mm}}`;
   window.addEventListener('afterprint', () => { so.textContent = ''; }, { once: true });
   kkUtskrift(html);
 }

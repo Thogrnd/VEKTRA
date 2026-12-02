@@ -664,3 +664,26 @@ test('Oversikt (forsiden): lærer får tall og «venter på deg», elev får egn
   assert.deepEqual(f.oppgaver.map(o => o.tittel), ['Måle opp']);
   assert.equal(f.gruppe, 'Forsidegruppe');
 });
+
+test('HMS-sjekkliste: liste per gruppe, kontroll av elev, avvik for det som ikke er i orden', async () => {
+  const g = (await admin.post('/api/klasser', { navn: 'HMS-gruppe' })).data;
+  const k = klient();
+  await k.post('/api/registrer', { navn: 'Hilde', epost: 'hilde@hms.no', klassekode: g.kode, passord: 'passord-123' });
+  const e = (await admin.get(`/api/elever?klasse=${g.id}&status=venter`)).data[0];
+  await admin.post(`/api/elever/${e.id}/godkjenn`, {});
+  await k.post('/api/logginn', { epost: 'hilde@hms.no', passord: 'passord-123' });
+  assert.equal((await k.post('/api/hms/kontroller', {})).status, 400);   // tom liste
+  assert.equal((await k.post('/api/hms/punkter', { gruppeId: g.id, tekst: 'X' })).status, 403);   // elev endrer ikke lista
+  await admin.post('/api/hms/punkter', { gruppeId: g.id, tekster: ['Verneutstyr', 'Rømningsveier frie', 'Førstehjelp'] });
+  const h = (await k.get('/api/hms')).data;
+  assert.equal(h.punkter.length, 3);
+  const r = (await k.post('/api/hms/kontroller', { dato: '2026-12-02', sted: 'Verksted', iOrden: [h.punkter[0].id], lagAvvik: true })).data;
+  assert.deepEqual([r.kontroll.ok, r.kontroll.totalt], [1, 3]);
+  assert.equal(r.avvik.length, 2);
+  const av = (await admin.get('/api/avvik')).data.avvik.filter(a => a.kontrollId === r.kontroll.id);
+  assert.equal(av.length, 2);
+  assert.deepEqual(av[0].merkelapper, ['HMS-kontroll']);
+  assert.equal((await admin.get('/api/forside?gruppe=' + g.id)).data.avvikUker.kontroller.reduce((a, b) => a + b, 0), 1);
+  assert.equal((await k.del('/api/hms/kontroller/' + r.kontroll.id)).status, 403);
+  assert.equal((await admin.del('/api/hms/kontroller/' + r.kontroll.id)).status, 200);
+});

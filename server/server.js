@@ -582,6 +582,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     if (db.prepare('SELECT 1 FROM prosjekter WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har prosjekter. Slett prosjektene eller flytt dem til en annen gruppe først.');
     if (db.prepare('SELECT 1 FROM risiko WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har risikovurderinger. Slett dem først.');
     if (db.prepare('SELECT 1 FROM avvik WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har avvik. Slett dem først.');
+    if (db.prepare('SELECT 1 FROM hms_kontroller WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har HMS-kontroller. Slett dem først.');
     db.prepare('DELETE FROM klasser WHERE id = ?').run(k.id);   // klassekart, regler og lærertilgang slettes automatisk
     return { ok: true };
   });
@@ -894,7 +895,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const navnPaa = (id) => id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(id)?.navn || '') : '';
   const avvikUt = (a, meg) => ({ id: a.id, gruppeId: a.gruppe_id, kode: a.kode, tittel: a.tittel, type: a.type, sted: a.sted, alvor: a.alvor, dato: a.dato, tid: a.tid,
     meldtAv: a.meldt_av || '', meldtAvNavn: navnPaa(a.meldt_av), beskrivelse: a.beskrivelse, merkelapper: JSON.parse(a.merkelapper), forslag: a.forslag,
-    ansvarlig: a.ansvarlig || '', frist: a.frist, status: a.status, utfort: a.utfort, lukket: a.lukket, endret: a.endret,
+    ansvarlig: a.ansvarlig || '', frist: a.frist, status: a.status, utfort: a.utfort, lukket: a.lukket, endret: a.endret, kontrollId: a.kontroll_id || '',
     bilder: db.prepare('SELECT fil, navn FROM avvik_bilder WHERE avvik_id = ? ORDER BY opprettet').all(a.id),
     kanRegistrering: kanRegistrering(meg, a), kanFolgeOpp: kanFolgeOpp(meg, a), kanSlette: erLaerer(meg) || (a.meldt_av === meg.id && a.status === 'Åpen') });
   function nesteAvvikKode(dato) {
@@ -1005,6 +1006,85 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return null;
   });
 
+  /* --- HMS-sjekkliste (under Prosjektledelse) --- */
+  // Hver gruppe har sin egen liste med punkter (bare lærere endrer den). Elever og lærere gjør kontroller;
+  // hele gruppa ser dem. Punkter som ikke er i orden, kan bli avvik med én gang.
+  const HMS_STANDARD = ['Alle bruker riktig verneutstyr', 'Rømningsveier er frie og ryddige', 'Elektroverktøy og ledninger er kontrollert',
+    'Førstehjelpsskrin og øyeskyll er på plass', 'Støvavsug og ventilasjon er i gang', 'Stiger og stillas er kontrollert'];
+  const serGruppe = (meg, g) => erLaerer(meg) ? harKlasse(meg, g) : meg.klasse_id === g;
+  const kontrollUt = (k, meg) => ({ id: k.id, gruppeId: k.gruppe_id, dato: k.dato, sted: k.sted, ok: k.ok, totalt: k.totalt, mangler: JSON.parse(k.mangler),
+    kommentar: k.kommentar, av: k.av || '', avNavn: navnPaaBruker(k.av), avvik: db.prepare('SELECT id, kode FROM avvik WHERE kontroll_id = ?').all(k.id),
+    kanSlette: erLaerer(meg) });
+  const navnPaaBruker = (id) => id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(id)?.navn || '') : '';
+  rute('GET', '/api/hms', ({ meg }) => {
+    const grupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id))
+      : (meg.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').all(meg.klasse_id) : []);
+    const G = grupper.map(g => g.id);
+    const iG = G.length ? `gruppe_id IN (${G.map(() => '?').join(',')})` : '0';
+    return { grupper, kanEndreListe: erLaerer(meg),
+      punkter: db.prepare(`SELECT id, gruppe_id AS gruppeId, tekst, rekkefolge FROM hms_punkter WHERE ${iG} ORDER BY rekkefolge, opprettet`).all(...G),
+      kontroller: db.prepare(`SELECT * FROM hms_kontroller WHERE ${iG} ORDER BY dato DESC, opprettet DESC`).all(...G).map(k => kontrollUt(k, meg)),
+      steder: [...new Set(db.prepare(`SELECT sted FROM hms_kontroller WHERE ${iG} AND sted != ''`).all(...G).map(x => x.sted))].sort(),
+      standard: HMS_STANDARD };
+  });
+  rute('POST', '/api/hms/punkter', async ({ req, meg }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    const g = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, g);
+    const nye = (Array.isArray(b.tekster) ? b.tekster : [b.tekst]).map(x => tekst(x, 200)).filter(Boolean).slice(0, 50);
+    if (!nye.length) feil(400, 'Skriv inn et punkt.');
+    let n = db.prepare('SELECT COALESCE(MAX(rekkefolge), 0) AS n FROM hms_punkter WHERE gruppe_id = ?').get(g).n;
+    transaksjon(db, () => nye.forEach(t => db.prepare('INSERT INTO hms_punkter (id, gruppe_id, tekst, rekkefolge, opprettet) VALUES (?, ?, ?, ?, ?)').run(A.nyId(), g, t, ++n, A.naa())));
+    return { ok: true };
+  });
+  rute('PUT', '/api/hms/punkter/:id', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const pk = db.prepare('SELECT * FROM hms_punkter WHERE id = ?').get(p.id) || feil(404, 'Fant ikke punktet.'); krevKlasse(meg, pk.gruppe_id);
+    const b = await lesJson(req);
+    const t = b.tekst !== undefined ? tekst(b.tekst, 200) || feil(400, 'Punktet kan ikke være tomt.') : pk.tekst;
+    const rk = b.rekkefolge !== undefined ? Math.round(Number(b.rekkefolge) || 0) : pk.rekkefolge;
+    db.prepare('UPDATE hms_punkter SET tekst = ?, rekkefolge = ? WHERE id = ?').run(t, rk, pk.id);
+    return { ok: true };
+  });
+  rute('DELETE', '/api/hms/punkter/:id', ({ meg, p }) => {
+    krevLaerer(meg);
+    const pk = db.prepare('SELECT * FROM hms_punkter WHERE id = ?').get(p.id) || feil(404, 'Fant ikke punktet.'); krevKlasse(meg, pk.gruppe_id);
+    db.prepare('DELETE FROM hms_punkter WHERE id = ?').run(pk.id);
+    return { ok: true };
+  });
+  // Lagre en kontroll. { gruppeId (lærer), dato, sted, iOrden: [punkt-id], kommentar, lagAvvik: bool }
+  rute('POST', '/api/hms/kontroller', async ({ req, meg }) => {
+    const b = await lesJson(req);
+    let g;
+    if (erLaerer(meg)) { g = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, g); }
+    else { if (!meg.klasse_id) feil(400, 'Du er ikke med i noen gruppe.'); g = meg.klasse_id; }
+    const punkter = db.prepare('SELECT * FROM hms_punkter WHERE gruppe_id = ? ORDER BY rekkefolge, opprettet').all(g);
+    if (!punkter.length) feil(400, 'Sjekklista for gruppa er tom. Læreren må legge inn punkter først.');
+    const iOrden = new Set(Array.isArray(b.iOrden) ? b.iOrden : []);
+    const mangler = punkter.filter(x => !iOrden.has(x.id)).map(x => x.tekst);
+    const id = A.nyId(), t = A.naa(), dato = datoOk(b.dato) || t.slice(0, 10), sted = tekst(b.sted, 100);
+    const laget = [];
+    transaksjon(db, () => {
+      db.prepare('INSERT INTO hms_kontroller (id, gruppe_id, dato, sted, ok, totalt, mangler, kommentar, av, opprettet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, g, dato, sted, punkter.length - mangler.length, punkter.length, JSON.stringify(mangler), tekst(b.kommentar, 2000), meg.id, t);
+      if (b.lagAvvik) for (const m of mangler) {
+        const aid = A.nyId(), kode = nesteAvvikKode(dato);
+        db.prepare(`INSERT INTO avvik (id, gruppe_id, kode, tittel, type, sted, alvor, dato, tid, meldt_av, beskrivelse, merkelapper, kontroll_id, opprettet, endret)
+          VALUES (?, ?, ?, ?, 'HMS-avvik', ?, 'Middels', ?, '', ?, ?, ?, ?, ?, ?)`).run(aid, g, kode, 'Ikke i orden: ' + m, sted, dato, meg.id, 'Funnet ved HMS-kontroll.', JSON.stringify(['HMS-kontroll']), id, t, t);
+        laget.push(kode);
+      }
+    });
+    return { kontroll: kontrollUt(db.prepare('SELECT * FROM hms_kontroller WHERE id = ?').get(id), meg), avvik: laget };
+  });
+  rute('DELETE', '/api/hms/kontroller/:id', ({ meg, p }) => {
+    krevLaerer(meg);
+    const k = db.prepare('SELECT * FROM hms_kontroller WHERE id = ?').get(p.id);
+    if (!k || !harKlasse(meg, k.gruppe_id)) feil(404, 'Fant ikke kontrollen.');
+    db.prepare('UPDATE avvik SET kontroll_id = NULL WHERE kontroll_id = ?').run(k.id);   // avvikene blir liggende
+    db.prepare('DELETE FROM hms_kontroller WHERE id = ?').run(k.id);
+    return { ok: true };
+  });
+
   /* --- Oversikt (forsiden): alt hentes i én forespørsel, så forsiden blir rask også via Funnel --- */
   const isoUke = (iso) => { const d = new Date(iso + 'T12:00:00Z'); const dag = d.getUTCDay() || 7; d.setUTCDate(d.getUTCDate() + 4 - dag); const aar = d.getUTCFullYear(); return aar + '-' + Math.ceil(((d - Date.UTC(aar, 0, 1)) / 86400000 + 1) / 7); };
   const iDag = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
@@ -1051,6 +1131,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     // avvik per uke de siste 8 ukene
     const uker = []; for (let i = 7; i >= 0; i--) { const d = new Date(idag + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - i * 7); uker.push(isoUke(d.toISOString().slice(0, 10))); }
     const avvikUke = uker.map(u => avvik.filter(a => a.dato && isoUke(a.dato) === u).length);
+    const kontroller = db.prepare(`SELECT dato FROM hms_kontroller WHERE ${iG('gruppe_id')}`).all(...G);
+    const kontrollUke = uker.map(u => kontroller.filter(k => isoUke(k.dato) === u).length);
     const navn = (id) => id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(id)?.navn || '') : '';
     return { rolle: 'laerer', mineGrupper, valgt: valgt && grupper.length === 1 ? valgt : '',
       tall: { elever: elever.filter(e => e.status !== 'venter').length, venter: elever.filter(e => e.status === 'venter').length, grupper: grupper.length,
@@ -1067,7 +1149,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       vurderinger: vurderinger.slice(0, 5).map(v => ({ id: v.id, tittel: v.tittel, status: v.status, sone: v.sone, hele: !!v.hele_gruppa,
         med: v.hele_gruppa ? 'Hele gruppa' : medListe(v.id).map(x => x.navn).join(', ') || navn(v.eier_id),
         maks: Math.max(0, ...JSON.parse(v.rader).map(x => (+x.s || 0) * (+x.k || 0))) })),
-      avvikUker: { uker: uker.map(u => +u.split('-')[1]), antall: avvikUke } };
+      avvikUker: { uker: uker.map(u => +u.split('-')[1]), antall: avvikUke, kontroller: kontrollUke } };
   });
 
   /* --- elever (lærer) --- */
@@ -1523,6 +1605,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/risiko.js': [path.join(__dirname, 'web', 'risiko.js'), 'text/javascript; charset=utf-8'],
     '/avvik.js': [path.join(__dirname, 'web', 'avvik.js'), 'text/javascript; charset=utf-8'],
     '/forside.js': [path.join(__dirname, 'web', 'forside.js'), 'text/javascript; charset=utf-8'],
+    '/hms.js': [path.join(__dirname, 'web', 'hms.js'), 'text/javascript; charset=utf-8'],
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 11;
+const SKJEMA_VERSJON = 12;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -259,6 +259,31 @@ function apneDb(dataMappe) {
       opprettet TEXT NOT NULL
     );
   `);
+  // --- versjon 12: HMS-sjekkliste. Hver gruppe har sin egen liste med punkter, og kontrollene hører til gruppa.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS hms_punkter (
+      id TEXT PRIMARY KEY,
+      gruppe_id TEXT NOT NULL REFERENCES klasser(id) ON DELETE CASCADE,
+      tekst TEXT NOT NULL,
+      rekkefolge INTEGER NOT NULL DEFAULT 0,
+      opprettet TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS hms_punkter_gruppe ON hms_punkter(gruppe_id);
+    CREATE TABLE IF NOT EXISTS hms_kontroller (
+      id TEXT PRIMARY KEY,
+      gruppe_id TEXT NOT NULL REFERENCES klasser(id),
+      dato TEXT NOT NULL,
+      sted TEXT NOT NULL DEFAULT '',
+      ok INTEGER NOT NULL,
+      totalt INTEGER NOT NULL,
+      mangler TEXT NOT NULL DEFAULT '[]',
+      kommentar TEXT NOT NULL DEFAULT '',
+      av TEXT,
+      opprettet TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS hms_kontroller_gruppe ON hms_kontroller(gruppe_id);
+  `);
+  if (!kolonner('avvik').includes('kontroll_id')) db.exec('ALTER TABLE avvik ADD COLUMN kontroll_id TEXT;');
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }
