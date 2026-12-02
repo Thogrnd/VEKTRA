@@ -73,7 +73,8 @@ async function visAvvik() {
 }
 
 /* ================= Skjemaet «Meld nytt avvik» ================= */
-function lastOppAvviksbilde(avvikId, fil) {
+async function lastOppAvviksbilde(avvikId, original) {
+  const fil = await forminskBilde(original);
   return fetch(`/api/avvik/${avvikId}/bilder`, { method: 'POST', credentials: 'same-origin',
     headers: { 'X-VEKTRA': '1', 'Content-Type': fil.type || 'application/octet-stream', 'X-Filnavn': encodeURIComponent(fil.name || 'bilde') }, body: fil })
     .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.feil || 'Opplastingen feilet.'); return d; });

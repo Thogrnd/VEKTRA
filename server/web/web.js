@@ -59,6 +59,24 @@ async function api(metode, sti, body) {
 const hent = (s) => api('GET', s), post = (s, b = {}) => api('POST', s, b), put = (s, b) => api('PUT', s, b), patch = (s, b) => api('PATCH', s, b), slett = (s) => api('DELETE', s);
 
 /* Last opp én fil med fremdrift */
+/* Bilder fra mobilen (ofte 3–5 MB) gjøres mindre før de lastes opp: lengste side maks 2000 px, JPEG.
+   Det holder godt også i utstillingen. Er bildet allerede lite, eller blir det ikke mindre, sendes originalen. */
+async function forminskBilde(fil, maks = 2000) {
+  if (!/^image\/(jpeg|png|webp)$/.test(fil.type) || typeof createImageBitmap !== 'function') return fil;
+  try {
+    const bm = await createImageBitmap(fil, { imageOrientation: 'from-image' });
+    const skala = Math.min(1, maks / Math.max(bm.width, bm.height));
+    if (skala === 1 && fil.size < 1.5e6) { bm.close?.(); return fil; }
+    const c = document.createElement('canvas');
+    c.width = Math.round(bm.width * skala); c.height = Math.round(bm.height * skala);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);   // gjennomsiktig PNG får hvit bakgrunn
+    g.drawImage(bm, 0, 0, c.width, c.height); bm.close?.();
+    const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.85));
+    if (!blob || blob.size >= fil.size) return fil;
+    return new File([blob], fil.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch { return fil; }
+}
 function lastOpp(fil, fremdrift) {
   return new Promise((ok, nei) => {
     const x = new XMLHttpRequest();
@@ -208,7 +226,7 @@ function visByttPassord(tvunget) {
 
 async function loggUt() {
   await prov(() => post('/loggut'));
-  meg = null; sokData = null; visInngang('logginn', 'Du er logget ut.');
+  meg = null; sokData = null; menyTall = null; visInngang('logginn', 'Du er logget ut.');
 }
 
 /* ============ Oppstart og meny ============ */
@@ -270,12 +288,19 @@ const MODULER = [
 ];
 let lukkede = new Set();
 try { lukkede = new Set(JSON.parse(localStorage.getItem('vektra.lukkede') || '[]')); } catch {}
-async function tegnMeny() {
-  let venter = 0;
-  if (erLaerer()) venter = (await prov(() => hent('/elever?status=venter')) || []).length;
-  // admin: varsel om lagring/sikkerhetskopi
-  let varsler = [];
-  if (meg.rolle === 'admin') varsler = (await hent('/admin/server').catch(() => null))?.varsler?.filter(v => v.niva === 'hoy') || [];
+/* Tallene i menyen (elever som venter, varsler for admin) hentes høyst hvert minutt, eller når noe er endret
+   (oppfrisk = true). Da trenger ikke hvert klikk i menyen å spørre serveren. */
+let menyTall = null;
+async function hentMenyTall() {
+  const [v, s] = await Promise.all([
+    erLaerer() ? hent('/elever?status=venter').catch(() => null) : null,
+    meg.rolle === 'admin' ? hent('/admin/server').catch(() => null) : null]);
+  menyTall = { tid: Date.now(), venter: (v || []).length, varsler: s?.varsler?.filter(x => x.niva === 'hoy') || [] };
+}
+setInterval(() => { if (meg && document.visibilityState === 'visible') hentMenyTall().then(() => tegnMeny()); }, 60000);
+async function tegnMeny(oppfrisk = false) {
+  if (oppfrisk || !menyTall || Date.now() - menyTall.tid > 60000) await hentMenyTall();
+  const { venter, varsler } = menyTall;
   if (varsler.length && !tegnMeny.varslet) { tegnMeny.varslet = true; toast(`Server: ${varsler[0].tekst}${varsler.length > 1 ? ` (+${varsler.length - 1} til)` : ''} Se Admin → Server.`, true); }
   const tall = (id) => id === 'laerer' && venter ? `<span class="tall" title="Elever som venter på godkjenning">${venter}</span>`
     : id === 'admin' && varsler.length ? `<span class="tall varsel" title="${esc(varsler.map(v => v.tekst).join(' '))}">!</span>` : '';
@@ -495,7 +520,7 @@ function loggSkjema(logg) {
         boks.innerHTML = `${esc(fil.name)}<progress max="1" value="0"></progress>`;
         $('#lg-last', m.el).appendChild(boks);
         try {
-          const r = await lastOpp(fil, p => { boks.querySelector('progress').value = p; });
+          const r = await lastOpp(await forminskBilde(fil), p => { boks.querySelector('progress').value = p; });
           v.media.push({ fil: r.fil, type: r.type, navn: '', utstilling: !!r.utstilling }); tegnMedia();
         } catch (e) { feil.textContent = `${fil.name}: ${e.message}`; }
         boks.remove(); laster--;
@@ -683,7 +708,7 @@ async function visKlasser() {
   $('#innhold').innerHTML = sidehode('Klasser og elever', tekst, knapper) + `<div class="grid">${venstre}${hoyre}${tidligereKort}</div>`;
 
   if (koeMarker) { const rad = $(`[data-elevrad="${koeMarker}"]`); koeMarker = ''; if (rad) { rad.classList.add('w-marker'); rad.scrollIntoView({ block: 'center' }); } }
-  const oppdater = async () => { sokData = null; await tegnMeny(); visKlasser(); };
+  const oppdater = async () => { sokData = null; await tegnMeny(true); visKlasser(); };
   $('#nygruppe').onclick = () => klasseSkjema(null, 'gruppe');
   $('#nyklasse').onclick = () => klasseSkjema(null, 'klasse');
   $$('[data-koe]').forEach(b => b.onclick = () => { velgKoe(b.dataset.koe); visKlasser(); });
