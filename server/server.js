@@ -574,6 +574,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     if (k.type !== 'klasse' && db.prepare('SELECT 1 FROM brukere WHERE klasse_id = ?').get(k.id)) feil(409, 'Gruppa har elever (også tidligere elever eller elever som venter). Flytt eller slett dem først.');
     if (db.prepare('SELECT 1 FROM prosjekter WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har prosjekter. Slett prosjektene eller flytt dem til en annen gruppe først.');
     if (db.prepare('SELECT 1 FROM risiko WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har risikovurderinger. Slett dem først.');
+    if (db.prepare('SELECT 1 FROM avvik WHERE gruppe_id = ?').get(k.id)) feil(409, 'Gruppa har avvik. Slett dem først.');
     db.prepare('DELETE FROM klasser WHERE id = ?').run(k.id);   // klassekart, regler og lærertilgang slettes automatisk
     return { ok: true };
   });
@@ -612,9 +613,11 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     if (gruppe) {
       db.prepare('UPDATE prosjekter SET ansvarlig = NULL WHERE ansvarlig = ? AND gruppe_id = ?').run(brukerId, gruppe);
       db.prepare('UPDATE oppgaver SET ansvarlig = NULL WHERE ansvarlig = ? AND prosjekt_id IN (SELECT id FROM prosjekter WHERE gruppe_id = ?)').run(brukerId, gruppe);
+      db.prepare('UPDATE avvik SET ansvarlig = NULL WHERE ansvarlig = ? AND gruppe_id = ?').run(brukerId, gruppe);
     } else {
       db.prepare('UPDATE prosjekter SET ansvarlig = NULL WHERE ansvarlig = ?').run(brukerId);
       db.prepare('UPDATE oppgaver SET ansvarlig = NULL WHERE ansvarlig = ?').run(brukerId);
+      db.prepare('UPDATE avvik SET ansvarlig = NULL WHERE ansvarlig = ?').run(brukerId);
     }
   }
   rute('GET', '/api/prosjekter', ({ meg }) => {
@@ -871,6 +874,130 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return { ok: true };
   });
 
+  /* --- Avvik (under Prosjektledelse) --- */
+  // Avviket hører til gruppa til den som meldte det. Hele gruppa og lærerne med tilgang ser det.
+  // Den som meldte, kan rette registreringen mens avviket er åpent. Lærerne og den ansvarlige følger opp.
+  const A_TYPER = ['HMS-avvik', 'Nestenulykke', 'Personskade', 'Materiell skade', 'Orden og renhold', 'Kvalitetsavvik'];
+  const A_ALVOR = ['Lav', 'Middels', 'Høy'];
+  const A_STATUS = ['Åpen', 'Under arbeid', 'Lukket'];
+  const serAvvik = (meg, a) => a && (erLaerer(meg) ? harKlasse(meg, a.gruppe_id) : meg.klasse_id === a.gruppe_id);
+  const hentAvvik = (meg, id) => { const a = db.prepare('SELECT * FROM avvik WHERE id = ?').get(id); if (!serAvvik(meg, a)) feil(404, 'Fant ikke avviket.'); return a; };
+  const kanRegistrering = (meg, a) => erLaerer(meg) || (a.meldt_av === meg.id && a.status === 'Åpen');
+  const kanFolgeOpp = (meg, a) => erLaerer(meg) || (!!a.ansvarlig && a.ansvarlig === meg.id);
+  const navnPaa = (id) => id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(id)?.navn || '') : '';
+  const avvikUt = (a, meg) => ({ id: a.id, gruppeId: a.gruppe_id, kode: a.kode, tittel: a.tittel, type: a.type, sted: a.sted, alvor: a.alvor, dato: a.dato, tid: a.tid,
+    meldtAv: a.meldt_av || '', meldtAvNavn: navnPaa(a.meldt_av), beskrivelse: a.beskrivelse, merkelapper: JSON.parse(a.merkelapper), forslag: a.forslag,
+    ansvarlig: a.ansvarlig || '', frist: a.frist, status: a.status, utfort: a.utfort, lukket: a.lukket, endret: a.endret,
+    bilder: db.prepare('SELECT fil, navn FROM avvik_bilder WHERE avvik_id = ? ORDER BY opprettet').all(a.id),
+    kanRegistrering: kanRegistrering(meg, a), kanFolgeOpp: kanFolgeOpp(meg, a), kanSlette: erLaerer(meg) || (a.meldt_av === meg.id && a.status === 'Åpen') });
+  function nesteAvvikKode(dato) {
+    const aar = (dato || A.naa()).slice(0, 4);
+    const max = db.prepare('SELECT kode FROM avvik WHERE kode LIKE ?').all(`AV-${aar}-%`).reduce((m, x) => Math.max(m, +x.kode.split('-')[2] || 0), 0);
+    return `AV-${aar}-${max + 1}`;
+  }
+  const lappRens = (l) => [...new Set((Array.isArray(l) ? l : []).map(x => tekst(x, 40)).filter(Boolean))].slice(0, 20);
+  function slettAvvikFiler(avvikId) {
+    for (const b of db.prepare('SELECT fil FROM avvik_bilder WHERE avvik_id = ?').all(avvikId)) fs.rm(path.join(mediaMappe, path.basename(b.fil)), { force: true }, () => {});
+  }
+  rute('GET', '/api/avvik', ({ meg }) => {
+    const liste = db.prepare('SELECT * FROM avvik ORDER BY dato DESC, opprettet DESC').all().filter(a => serAvvik(meg, a));
+    const mineGrupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id))
+      : (meg.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').all(meg.klasse_id) : []);
+    const personer = Object.fromEntries([...new Set([...mineGrupper.map(g => g.id), ...liste.map(a => a.gruppe_id)])].map(g => [g, personerFor(g)]));
+    return { avvik: liste.map(a => avvikUt(a, meg)), mineGrupper, personer,
+      steder: [...new Set(liste.map(a => a.sted).filter(Boolean))].sort(), merkelapper: [...new Set(liste.flatMap(a => JSON.parse(a.merkelapper)))].sort() };
+  });
+  function lesAvvik(b, a, gruppe) {
+    const ut = {};
+    if (b.tittel !== undefined) { ut.tittel = tekst(b.tittel, 200); if (!ut.tittel) feil(400, '«Tittel» må fylles ut.'); }
+    if (b.type !== undefined) ut.type = A_TYPER.includes(b.type) ? b.type : 'HMS-avvik';
+    if (b.sted !== undefined) ut.sted = tekst(b.sted, 100);
+    if (b.alvor !== undefined) ut.alvor = A_ALVOR.includes(b.alvor) ? b.alvor : 'Middels';
+    if (b.dato !== undefined) ut.dato = datoOk(b.dato) || a?.dato || A.naa().slice(0, 10);
+    if (b.tid !== undefined) ut.tid = /^\d{2}:\d{2}$/.test(String(b.tid)) ? b.tid : '';
+    if (b.beskrivelse !== undefined) ut.beskrivelse = tekst(b.beskrivelse, 4000);
+    if (b.merkelapper !== undefined) ut.merkelapper = JSON.stringify(lappRens(b.merkelapper));
+    if (b.forslag !== undefined) ut.forslag = tekst(b.forslag, 4000);
+    if (b.ansvarlig !== undefined) ut.ansvarlig = ansvarligOk(gruppe, b.ansvarlig);
+    if (b.frist !== undefined) ut.frist = datoOk(b.frist);
+    return ut;
+  }
+  rute('POST', '/api/avvik', async ({ req, meg }) => {
+    const b = await lesJson(req);
+    let gruppe;
+    if (erLaerer(meg)) { gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe); }
+    else { if (!meg.klasse_id) feil(400, 'Du er ikke med i noen gruppe.'); gruppe = meg.klasse_id; }
+    const v = lesAvvik({ tittel: '', ...b }, null, gruppe);
+    const id = A.nyId(), t = A.naa(), dato = v.dato || t.slice(0, 10);
+    db.prepare(`INSERT INTO avvik (id, gruppe_id, kode, tittel, type, sted, alvor, dato, tid, meldt_av, beskrivelse, merkelapper, forslag, ansvarlig, frist, opprettet, endret)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, gruppe, nesteAvvikKode(dato), v.tittel, v.type || 'HMS-avvik', v.sted || '', v.alvor || 'Middels', dato, v.tid || '', meg.id, v.beskrivelse || '', v.merkelapper || '[]', v.forslag || '', v.ansvarlig ?? null, v.frist || '', t, t);
+    return avvikUt(db.prepare('SELECT * FROM avvik WHERE id = ?').get(id), meg);
+  });
+  rute('PUT', '/api/avvik/:id', async ({ req, meg, p }) => {
+    const a = hentAvvik(meg, p.id), b = await lesJson(req);
+    const reg = ['tittel', 'type', 'sted', 'alvor', 'dato', 'tid', 'beskrivelse', 'merkelapper', 'forslag', 'ansvarlig', 'frist'].filter(k => b[k] !== undefined);
+    const opp = ['status', 'utfort'].filter(k => b[k] !== undefined);
+    if (reg.length && !kanRegistrering(meg, a)) feil(403, a.meldt_av === meg.id ? 'Avviket følges opp nå. Bare læreren kan endre registreringen.' : 'Bare den som meldte avviket og lærerne kan endre registreringen.');
+    if (opp.length && !kanFolgeOpp(meg, a)) feil(403, 'Bare lærerne og den som er ansvarlig for tiltaket, kan følge opp avviket.');
+    const v = lesAvvik(b, a, a.gruppe_id);
+    if (b.status !== undefined) {
+      v.status = A_STATUS.includes(b.status) ? b.status : feil(400, 'Ugyldig status.');
+      v.lukket = v.status === 'Lukket' ? (a.status === 'Lukket' ? a.lukket : A.naa().slice(0, 10)) : '';
+    }
+    if (b.utfort !== undefined) v.utfort = tekst(b.utfort, 4000);
+    const felt = Object.keys(v);
+    if (felt.length) db.prepare(`UPDATE avvik SET ${felt.map(f => f + ' = ?').join(', ')}, endret = ? WHERE id = ?`).run(...felt.map(f => v[f]), A.naa(), a.id);
+    return avvikUt(db.prepare('SELECT * FROM avvik WHERE id = ?').get(a.id), meg);
+  });
+  rute('DELETE', '/api/avvik/:id', ({ meg, p }) => {
+    const a = hentAvvik(meg, p.id);
+    if (!erLaerer(meg) && !(a.meldt_av === meg.id && a.status === 'Åpen')) feil(403, 'Bare den som meldte avviket kan slette det, og bare mens det er åpent.');
+    slettAvvikFiler(a.id);
+    db.prepare('DELETE FROM avvik WHERE id = ?').run(a.id);
+    return { ok: true };
+  });
+  // bilder til avviket (vedlegg)
+  rute('POST', '/api/avvik/:id/bilder', ({ req, meg, p }) => new Promise((ok, nei) => {
+    let a;
+    try { a = hentAvvik(meg, p.id); if (!kanRegistrering(meg, a) && !kanFolgeOpp(meg, a)) throw new Feil(403, 'Du kan ikke legge til bilder på dette avviket.'); } catch (e) { req.resume(); return nei(e); }
+    const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const regel = MEDIA[mime];
+    if (!regel || regel.type !== 'bilde') { req.resume(); return nei(new Feil(415, 'Bare bilder (JPG, PNG eller WEBP) kan legges ved.')); }
+    if (Number(req.headers['content-length'] || 0) > regel.maks) { req.resume(); return nei(new Feil(413, 'Bildet er for stort (maks 15 MB).')); }
+    if (db.prepare('SELECT COUNT(*) AS n FROM avvik_bilder WHERE avvik_id = ?').get(a.id).n >= 20) { req.resume(); return nei(new Feil(400, 'Et avvik kan ha opptil 20 bilder.')); }
+    const fil = `av-${crypto.randomBytes(12).toString('base64url')}.${regel.ext}`;
+    const sti = path.join(mediaMappe, fil);
+    const ut = fs.createWriteStream(sti, { flags: 'wx' });
+    let str = 0, avbrutt = false;
+    const avbryt = (f) => { if (avbrutt) return; avbrutt = true; ut.destroy(); fs.rm(sti, { force: true }, () => {}); req.resume(); nei(f); };
+    req.on('data', d => { str += d.length; if (str > regel.maks) avbryt(new Feil(413, 'Bildet er for stort.')); });
+    req.on('error', () => avbryt(new Feil(400, 'Opplastingen ble avbrutt.')));
+    req.pipe(ut);
+    ut.on('error', () => avbryt(new Feil(500, 'Kunne ikke lagre bildet.')));
+    ut.on('finish', () => {
+      if (avbrutt) return;
+      if (!str) return avbryt(new Feil(400, 'Filen er tom.'));
+      const navn = tekst(decodeURIComponent(String(req.headers['x-filnavn'] || '')), 120) || 'bilde';
+      db.prepare('INSERT INTO avvik_bilder (fil, avvik_id, navn, mime, bytes, av, opprettet) VALUES (?, ?, ?, ?, ?, ?, ?)').run(fil, a.id, navn, mime, str, meg.id, A.naa());
+      ok({ fil, navn });
+    });
+  }));
+  rute('DELETE', '/api/avvik/:id/bilder/:fil', ({ meg, p }) => {
+    const a = hentAvvik(meg, p.id);
+    if (!kanRegistrering(meg, a) && !kanFolgeOpp(meg, a)) feil(403, 'Du kan ikke fjerne bilder fra dette avviket.');
+    const b = db.prepare('SELECT fil FROM avvik_bilder WHERE fil = ? AND avvik_id = ?').get(p.fil, a.id) || feil(404, 'Fant ikke bildet.');
+    db.prepare('DELETE FROM avvik_bilder WHERE fil = ?').run(b.fil);
+    fs.rm(path.join(mediaMappe, path.basename(b.fil)), { force: true }, () => {});
+    return { ok: true };
+  });
+  rute('GET', '/api/avvik-bilde/:fil', ({ meg, p, req, res }) => {
+    const b = db.prepare('SELECT * FROM avvik_bilder WHERE fil = ?').get(p.fil) || feil(404, 'Fant ikke bildet.');
+    hentAvvik(meg, b.avvik_id);
+    sendFil(req, res, path.join(mediaMappe, path.basename(b.fil)), b.mime, b.bytes);
+    return null;
+  });
+
   /* --- elever (lærer) --- */
   rute('GET', '/api/elever', ({ meg, url }) => {
     krevLaerer(meg);
@@ -955,6 +1082,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       bytes: media.reduce((s, m) => s + m.b, 0),
       elevbilde: !!db.prepare('SELECT 1 FROM elevbilder WHERE elev_id = ?').get(e.id),
       risiko: db.prepare('SELECT COUNT(*) AS n FROM risiko WHERE eier_id = ?').get(e.id).n,
+      avvik: db.prepare('SELECT COUNT(*) AS n FROM avvik WHERE meldt_av = ?').get(e.id).n,
       risikoFelles: db.prepare('SELECT COUNT(*) AS n FROM risiko WHERE eier_id = ? AND id IN (SELECT risiko_id FROM risiko_med WHERE elev_id != ?)').get(e.id, e.id).n
     };
   });
@@ -975,6 +1103,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
         slettet.push('logger');
       }
       if (b.elevbilde && slettElevbilde(e.id)) slettet.push('elevbilde');
+      if (b.avvik) {
+        for (const a of db.prepare('SELECT id FROM avvik WHERE meldt_av = ?').all(e.id)) { slettAvvikFiler(a.id); db.prepare('DELETE FROM avvik WHERE id = ?').run(a.id); }
+        slettet.push('avvik');
+      }
       if (b.risiko) {
         // vurderinger eleven laget: slettes, men felles vurderinger beholdes for de andre som er med
         for (const rv of db.prepare('SELECT id FROM risiko WHERE eier_id = ?').all(e.id)) {
@@ -990,7 +1122,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
         const igjen = db.prepare('SELECT COUNT(*) AS n FROM logger WHERE elev_id = ?').get(e.id).n
           + db.prepare('SELECT COUNT(*) AS n FROM media WHERE eier_id = ?').get(e.id).n
           + db.prepare('SELECT COUNT(*) AS n FROM elevbilder WHERE elev_id = ?').get(e.id).n
-          + db.prepare('SELECT COUNT(*) AS n FROM risiko WHERE eier_id = ?').get(e.id).n;
+          + db.prepare('SELECT COUNT(*) AS n FROM risiko WHERE eier_id = ?').get(e.id).n
+          + db.prepare('SELECT COUNT(*) AS n FROM avvik WHERE meldt_av = ?').get(e.id).n;
         A.slettAlleOkter(db, e.id);
         if (e.klasse_id) forlatRisiko(e.id, e.klasse_id);
         db.prepare('DELETE FROM risiko_med WHERE elev_id = ?').run(e.id);
@@ -1316,6 +1449,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     '/klassekart.js': [path.join(__dirname, 'web', 'klassekart.js'), 'text/javascript; charset=utf-8'],
     '/prosjekter.js': [path.join(__dirname, 'web', 'prosjekter.js'), 'text/javascript; charset=utf-8'],
     '/risiko.js': [path.join(__dirname, 'web', 'risiko.js'), 'text/javascript; charset=utf-8'],
+    '/avvik.js': [path.join(__dirname, 'web', 'avvik.js'), 'text/javascript; charset=utf-8'],
     '/style.css': [path.join(SRC, 'style.css'), 'text/css; charset=utf-8'],
     '/icon.png': [path.join(SRC, 'icon.png'), 'image/png']
   };

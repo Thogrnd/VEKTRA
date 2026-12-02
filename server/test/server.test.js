@@ -601,3 +601,45 @@ test('Risikovurderinger: felles i gruppa, levering og lærerens vurdering, tilga
   assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 0);   // Rolf er i gruppe 2 nå
   assert.equal((await a.k.put('/api/risiko/' + lv.id, { tittel: 'Felles (Rita endret)' })).status, 200);
 });
+
+test('Avvik: hele gruppa ser dem, den som meldte retter mens åpent, lærer og ansvarlig følger opp', async () => {
+  const g1 = (await admin.post('/api/klasser', { navn: 'Avviksgruppe 1' })).data;
+  const g2 = (await admin.post('/api/klasser', { navn: 'Avviksgruppe 2' })).data;
+  const ny = async (navn, g) => {
+    const k = klient();
+    await k.post('/api/registrer', { navn, epost: `${navn.toLowerCase()}@avvik.no`, klassekode: g.kode, passord: 'passord-123' });
+    const e = (await admin.get(`/api/elever?klasse=${g.id}&status=venter`)).data.find(x => x.navn === navn);
+    await admin.post(`/api/elever/${e.id}/godkjenn`, {});
+    await k.post('/api/logginn', { epost: `${navn.toLowerCase()}@avvik.no`, passord: 'passord-123' });
+    return { k, id: e.id };
+  };
+  const a = await ny('Aksel', g1), b = await ny('Berit', g1), c = await ny('Cato', g2);
+  const av = (await a.k.post('/api/avvik', { tittel: 'Løs kappsagklinge', alvor: 'Høy', sted: 'Verksted', dato: '2026-12-02', ansvarlig: b.id, merkelapper: ['sag', 'sag'] })).data;
+  assert.match(av.kode, /^AV-2026-\d+$/);
+  assert.deepEqual(av.merkelapper, ['sag']);
+  assert.equal((await b.k.get('/api/avvik')).data.avvik.length, 1);   // hele gruppa ser det
+  assert.equal((await c.k.get('/api/avvik')).data.avvik.length, 0);   // annen gruppe ikke
+  // Berit (ansvarlig) kan følge opp, men ikke endre registreringen
+  assert.equal((await b.k.put('/api/avvik/' + av.id, { tittel: 'Hei' })).status, 403);
+  assert.equal((await b.k.put('/api/avvik/' + av.id, { status: 'Under arbeid', utfort: 'Strammet' })).data.status, 'Under arbeid');
+  // Aksel kan ikke følge opp, og ikke rette når det ikke er åpent lenger
+  assert.equal((await a.k.put('/api/avvik/' + av.id, { status: 'Lukket' })).status, 403);
+  assert.equal((await a.k.put('/api/avvik/' + av.id, { sted: 'Lager' })).status, 403);
+  // lærer lukker; lukket-dato settes
+  const l = (await admin.put('/api/avvik/' + av.id, { status: 'Lukket' })).data;
+  assert.equal(l.lukket.length, 10);
+  // bilde: kan legges ved og hentes av gruppa, ikke av andre
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da6300010000050001', 'hex');
+  const opp = await admin.kall('POST', `/api/avvik/${av.id}/bilder`, new Uint8Array(png), { 'Content-Type': 'image/png', 'X-Filnavn': 'klinge.png' });
+  assert.equal(opp.status, 200);
+  assert.equal((await b.k.kall('GET', '/api/avvik-bilde/' + opp.data.fil)).status, 200);
+  assert.equal((await c.k.kall('GET', '/api/avvik-bilde/' + opp.data.fil)).status, 404);
+  // Berit flyttes: ansvaret blir tomt
+  await admin.patch(`/api/elever/${b.id}`, { klasseId: g2.id });
+  assert.equal((await admin.get('/api/avvik')).data.avvik.find(x => x.id === av.id).ansvarlig, '');
+  // gruppe med avvik kan ikke slettes; admin sletter Aksels avvik via «Slett …»
+  assert.equal((await admin.del('/api/klasser/' + g1.id)).status, 409);
+  assert.equal((await admin.get(`/api/admin/elever/${a.id}/innhold`)).data.avvik, 1);
+  await admin.post(`/api/admin/elever/${a.id}/slett`, { avvik: true });
+  assert.equal((await admin.get('/api/avvik')).data.avvik.some(x => x.id === av.id), false);
+});

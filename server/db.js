@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 10;
+const SKJEMA_VERSJON = 11;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -224,6 +224,41 @@ function apneDb(dataMappe) {
     db.exec('ALTER TABLE risiko ADD COLUMN hele_gruppa INTEGER NOT NULL DEFAULT 0;');
     db.exec("UPDATE risiko SET hele_gruppa = 1 WHERE eier_id IN (SELECT id FROM brukere WHERE rolle IN ('laerer','admin'))");
   }
+  // --- versjon 11: avvik (under Prosjektledelse). Hører til gruppa til den som meldte; hele gruppa ser dem.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS avvik (
+      id TEXT PRIMARY KEY,
+      gruppe_id TEXT NOT NULL REFERENCES klasser(id),
+      kode TEXT NOT NULL,
+      tittel TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'HMS-avvik',
+      sted TEXT NOT NULL DEFAULT '',
+      alvor TEXT NOT NULL DEFAULT 'Middels',
+      dato TEXT NOT NULL DEFAULT '',
+      tid TEXT NOT NULL DEFAULT '',
+      meldt_av TEXT,
+      beskrivelse TEXT NOT NULL DEFAULT '',
+      merkelapper TEXT NOT NULL DEFAULT '[]',
+      forslag TEXT NOT NULL DEFAULT '',
+      ansvarlig TEXT,
+      frist TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Åpen' CHECK (status IN ('Åpen','Under arbeid','Lukket')),
+      utfort TEXT NOT NULL DEFAULT '',
+      lukket TEXT NOT NULL DEFAULT '',
+      opprettet TEXT NOT NULL,
+      endret TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS avvik_gruppe ON avvik(gruppe_id);
+    CREATE TABLE IF NOT EXISTS avvik_bilder (
+      fil TEXT PRIMARY KEY,
+      avvik_id TEXT NOT NULL REFERENCES avvik(id) ON DELETE CASCADE,
+      navn TEXT NOT NULL DEFAULT '',
+      mime TEXT NOT NULL,
+      bytes INTEGER NOT NULL,
+      av TEXT,
+      opprettet TEXT NOT NULL
+    );
+  `);
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }

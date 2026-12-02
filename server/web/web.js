@@ -254,6 +254,7 @@ const SIDER = {
   prosjekter: { navn: 'Prosjekter', vis: () => true, tegn: () => visProsjekter() },
   oppgavetavle: { navn: 'Oppgavetavle', vis: () => true, tegn: () => visOppgavetavle() },
   risiko: { navn: 'Risikovurderinger', vis: () => true, tegn: () => visRisikoSide() },
+  avvik: { navn: 'Avvik', vis: () => true, tegn: () => visAvvik() },
   laerere: { navn: 'Lærere', vis: () => meg.rolle === 'admin', tegn: () => visLaerere() },
   server: { navn: 'Server', vis: () => meg.rolle === 'admin', tegn: () => visServer() },
   innstillinger: { navn: 'Innstillinger', vis: () => meg.rolle === 'admin', tegn: () => visInnstillinger() },
@@ -264,7 +265,7 @@ const SIDER = {
 const MODULER = [
   { id: 'laerer', navn: 'Lærer', ikon: 'klasse', sider: ['klasser', 'klassekart', 'utstilling'] },
   { id: 'elevmappe', navn: 'Elevmappe', ikon: 'bok', sider: ['oversikt', 'loggbok'] },
-  { id: 'prosjekt', navn: 'Prosjektledelse', ikon: 'prosjekt', sider: ['prosjekter', 'oppgavetavle', 'risiko'] },
+  { id: 'prosjekt', navn: 'Prosjektledelse', ikon: 'prosjekt', sider: ['prosjekter', 'oppgavetavle', 'risiko', 'avvik'] },
   { id: 'admin', navn: 'Admin', ikon: 'admin', sider: ['laerere', 'server', 'oppdateringer', 'innstillinger'] }
 ];
 let lukkede = new Set();
@@ -825,9 +826,10 @@ async function slettElevDialog(e, etterDel, etterAlt) {
     <div class="sl-liste">
       ${valg('logger', `Logger (${inn.logger})`, `${inn.leverte} levert · ${inn.bilder} bilder og ${inn.videoer} videoer${inn.bytes ? ` (${storrelse(inn.bytes)})` : ''}. Fjernes også fra utstillinger.`, !inn.logger && !inn.bilder && !inn.videoer)}
       ${valg('elevbilde', 'Elevbildet', inn.elevbilde ? 'Bildet du har lastet opp av eleven.' : 'Eleven har ikke bilde.', !inn.elevbilde)}
+      ${valg('avvik', `Avvik (${inn.avvik})`, inn.avvik ? 'Avvik eleven har meldt, med bildene. Gruppa ser dem, så tenk deg om før du sletter.' : 'Eleven har ikke meldt noen avvik.', !inn.avvik)}
       ${valg('risiko', `Risikovurderinger (${inn.risiko})`, inn.risiko ? `Vurderinger eleven har laget.${inn.risikoFelles ? ` ${inn.risikoFelles} av dem er felles og blir liggende for de andre som er med.` : ''}` : 'Eleven har ikke laget noen risikovurderinger.', !inn.risiko)}
       ${tidligere ? '' : valg('konto', 'Kontoen', 'Eleven logges ut og kan ikke logge inn igjen. Beholder du logger, flyttes eleven til «Tidligere elever».', false)}
-      <div class="smaa sl-kommer">Avvik og verktøyopplæring kommer her når de modulene er flyttet til nettversjonen.</div>
+      <div class="smaa sl-kommer">Verktøyopplæring kommer her når den modulen er flyttet til nettversjonen.</div>
     </div>
     <div class="smaa" style="margin-top:10px;line-height:1.5">Det som slettes, ligger fortsatt i sikkerhetskopiene til de rulleres bort (7 dager på serveren, 90 dager på USB-disken).</div>
     <div class="laasfeil" id="slfeil"></div>
@@ -839,7 +841,7 @@ async function slettElevDialog(e, etterDel, etterAlt) {
   knapp.onclick = async () => {
     const v = valgt();
     if (tidligere) v.konto = true;   // tidligere elev: blir helt borte når alt er slettet
-    const deler = [v.logger && 'loggene', v.elevbilde && 'elevbildet', v.risiko && 'risikovurderingene', v.konto && !tidligere && 'kontoen'].filter(Boolean);
+    const deler = [v.logger && 'loggene', v.elevbilde && 'elevbildet', v.risiko && 'risikovurderingene', v.avvik && 'avvikene', v.konto && !tidligere && 'kontoen'].filter(Boolean);
     m.lukk();
     if (!await bekreft(`Du sletter ${deler.join(', ').replace(/, ([^,]*)$/, ' og $1') || 'det valgte'} for <b>${esc(e.navn)}</b>. Dette kan ikke angres.`, { ja: 'Slett', fare: true, tittel: 'Er du helt sikker?' })) return;
     const r = await prov(() => post(`/admin/elever/${e.id}/slett`, v));
