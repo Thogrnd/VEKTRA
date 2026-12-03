@@ -42,7 +42,7 @@ async function visKlassekart() {
   kartVelger(klasser);
   const [rom, elever, regler] = await Promise.all([prov(() => hent('/rom')), prov(() => hent('/elever?klasse=' + encodeURIComponent(kk.mal))), prov(() => hent(`/klasser/${kk.mal}/regler`))]);
   if (!rom || !elever || !regler) return;
-  const aktive = elever.filter(e => e.status === 'aktiv').sort((a, b) => a.navn.localeCompare(b.navn, 'nb'));
+  const aktive = elever.filter(e => e.status === 'aktiv').sort((a, b) => a.navn.localeCompare(b.navn, 'nb', { numeric: true }));
   if (kk.fravaerKlasse !== kk.mal) { kk.fravaer = new Set(); kk.fravaerKlasse = kk.mal; kk.grupper = null; }
   const S = { klasser, rom, elever: aktive, regler, r: null, o: null, oppsett: [] };
   S.elev = (id) => S.elever.find(e => e.id === id);

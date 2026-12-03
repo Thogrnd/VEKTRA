@@ -687,3 +687,12 @@ test('HMS-sjekkliste: liste per gruppe, kontroll av elev, avvik for det som ikke
   assert.equal((await k.del('/api/hms/kontroller/' + r.kontroll.id)).status, 403);
   assert.equal((await admin.del('/api/hms/kontroller/' + r.kontroll.id)).status, 200);
 });
+
+test('Elevnumre som navn sorteres som tall (1, 2, 10)', async () => {
+  const g = (await admin.post('/api/klasser', { navn: 'Nummergruppe' })).data;
+  const tre = (await admin.get('/api/elever?status=aktiv')).data.slice(0, 3);
+  assert.equal(tre.length, 3);
+  for (const [i, n] of ['10', '2', '1'].entries()) assert.equal((await admin.patch('/api/elever/' + tre[i].id, { navn: n, klasseId: g.id })).status, 200);
+  const l = (await admin.get(`/api/elever?klasse=${g.id}`)).data.map(e => e.navn);
+  assert.deepEqual(l, ['1', '2', '10']);
+});

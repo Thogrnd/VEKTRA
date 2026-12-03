@@ -597,7 +597,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const hentProsjekt = (meg, id) => { const p = db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id); if (!serProsjekt(meg, p)) feil(404, 'Fant ikke prosjektet.'); return p; };
   // hvem kan være ansvarlig: elevene i gruppa og lærerne som har tilgang til gruppa (admin alltid)
   const personerFor = (gruppe) => [
-    ...db.prepare("SELECT id, navn, 'elev' AS rolle FROM brukere WHERE rolle = 'elev' AND klasse_id = ? AND status = 'aktiv' AND arkivert = 0 ORDER BY navn COLLATE NOCASE").all(gruppe),
+    ...db.prepare("SELECT id, navn, 'elev' AS rolle FROM brukere WHERE rolle = 'elev' AND klasse_id = ? AND status = 'aktiv' AND arkivert = 0 ORDER BY CASE WHEN navn GLOB '[0-9]*' THEN 0 ELSE 1 END, CAST(navn AS INTEGER), navn COLLATE NOCASE").all(gruppe),
     ...db.prepare(`SELECT id, navn, rolle FROM brukere WHERE status = 'aktiv' AND (rolle = 'admin' OR (rolle = 'laerer' AND id IN (SELECT laerer_id FROM laerer_klasser WHERE klasse_id = ?))) ORDER BY navn COLLATE NOCASE`).all(gruppe)
   ].map(x => ({ id: x.id, navn: x.navn, rolle: x.rolle }));
   const ansvarligOk = (gruppe, id) => { const v = tekst(id, 40); if (!v) return null; if (!personerFor(gruppe).some(x => x.id === v)) feil(400, 'Den ansvarlige må være elev i gruppa eller lærer.'); return v; };
@@ -738,7 +738,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return meg.klasse_id === rv.gruppe_id && (!!rv.hele_gruppa || erMed(rv.id, meg.id));
   }
   const hentRisiko = (meg, id) => { const rv = db.prepare('SELECT * FROM risiko WHERE id = ?').get(id); if (!serRisiko(meg, rv)) feil(404, 'Fant ikke risikovurderingen. Bare de som er med på den, kan åpne den.'); return rv; };
-  const medListe = (rid) => db.prepare("SELECT b.id, b.navn FROM risiko_med m JOIN brukere b ON b.id = m.elev_id WHERE m.risiko_id = ? ORDER BY b.navn COLLATE NOCASE").all(rid);
+  const medListe = (rid) => db.prepare("SELECT b.id, b.navn FROM risiko_med m JOIN brukere b ON b.id = m.elev_id WHERE m.risiko_id = ? ORDER BY CASE WHEN b.navn GLOB '[0-9]*' THEN 0 ELSE 1 END, CAST(b.navn AS INTEGER), b.navn COLLATE NOCASE").all(rid);
   const risikoUt = (rv, meg) => {
     const med = medListe(rv.id);
     return { id: rv.id, gruppeId: rv.gruppe_id, eierId: rv.eier_id || '', eierNavn: rv.eier_id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(rv.eier_id)?.navn || '') : '',
@@ -1167,7 +1167,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     }
     else { const mine = mineKlasser(meg); if (mine) { sql += ` AND klasse_id IN (${mine.map(() => '?').join(',') || "''"})`; arg.push(...mine); } }
     if (status) { sql += ' AND status = ?'; arg.push(status); }
-    return db.prepare(sql + ' ORDER BY navn COLLATE NOCASE').all(...arg).map(brukerUt);
+    return db.prepare(sql + " ORDER BY CASE WHEN navn GLOB '[0-9]*' THEN 0 ELSE 1 END, CAST(navn AS INTEGER), navn COLLATE NOCASE").all(...arg).map(brukerUt);
   });
 
   const hentElev = (id) => db.prepare("SELECT * FROM brukere WHERE id = ? AND rolle = 'elev'").get(id) || feil(404, 'Fant ikke eleven.');
@@ -1317,7 +1317,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   /* --- lærere (admin) --- */
   rute('GET', '/api/laerere', ({ meg }) => {
     krevAdmin(meg);
-    return db.prepare("SELECT * FROM brukere WHERE rolle IN ('admin','laerer') ORDER BY navn COLLATE NOCASE").all()
+    return db.prepare("SELECT * FROM brukere WHERE rolle IN ('admin','laerer') ORDER BY CASE WHEN navn GLOB '[0-9]*' THEN 0 ELSE 1 END, CAST(navn AS INTEGER), navn COLLATE NOCASE").all()
       .map(b => ({ ...brukerUt(b), klasser: b.rolle === 'admin' ? null : db.prepare('SELECT klasse_id FROM laerer_klasser WHERE laerer_id = ?').all(b.id).map(r => r.klasse_id) }));
   });
 
@@ -1395,7 +1395,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
         SUM(CASE WHEN l.id IS NOT NULL AND l.tilbakemelding IS NULL THEN 1 ELSE 0 END) AS utenTilbakemelding
       FROM brukere b LEFT JOIN logger l ON l.elev_id = b.id AND l.levert IS NOT NULL
       WHERE b.rolle = 'elev' AND b.klasse_id = ? AND b.status != 'venter' AND b.arkivert = 0
-      GROUP BY b.id ORDER BY b.navn COLLATE NOCASE`).all(p.klasse).map(r => ({ ...r, bilde: bildeUrl(r.id) }));
+      GROUP BY b.id ORDER BY CASE WHEN b.navn GLOB '[0-9]*' THEN 0 ELSE 1 END, CAST(b.navn AS INTEGER), b.navn COLLATE NOCASE`).all(p.klasse).map(r => ({ ...r, bilde: bildeUrl(r.id) }));
   });
 
   rute('POST', '/api/logger', async ({ req, meg }) => {

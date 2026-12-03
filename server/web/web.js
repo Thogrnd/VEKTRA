@@ -820,7 +820,7 @@ async function visLaerere() {
     const l = liste.find(x => x.id === b.dataset.klasser);
     const valgt = new Set(l.klasser);
     const boks = (k) => `<label class="w-lov" style="font-size:14px;color:var(--text)"><input type="checkbox" value="${k.id}" ${valgt.has(k.id) ? 'checked' : ''}><span><b>${esc(k.navn)}</b> <span class="smaa">${esc(k.skolear || '')} · ${k.aktive} elever</span></span></label>`;
-    const sortert = (l) => [...l].sort((a, b) => a.navn.localeCompare(b.navn, 'nb'));
+    const sortert = (l) => [...l].sort((a, b) => a.navn.localeCompare(b.navn, 'nb', { numeric: true }));
     const g = sortert(grupperAv(klasser)), c = sortert(klasserAv(klasser));
     const m = modal(`<h2>Tilgang for ${esc(l.navn)}</h2><p>Huk av det ${esc(fornavn(l.navn))} skal ha tilgang til.</p>
       ${klasser.length ? `<div id="lk">
