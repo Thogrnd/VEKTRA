@@ -1198,6 +1198,12 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const e = hentElev(p.id); krevElevTilgang(meg, e);
     const b = await lesJson(req);
     const navn = b.navn !== undefined ? tekst(b.navn, 60) || feil(400, 'Eleven må ha et navn.') : e.navn;
+    let epost = e.epost;
+    if (b.epost !== undefined) {
+      epost = tekst(b.epost, 200).toLowerCase();
+      if (!epostOk(epost)) feil(400, 'Skriv en gyldig e-postadresse.');
+      if (db.prepare('SELECT 1 FROM brukere WHERE epost = ? AND id != ?').get(epost, e.id)) feil(409, 'Det finnes allerede en konto med denne e-postadressen.');
+    }
     const klasseId = b.klasseId !== undefined ? finnGruppe(b.klasseId) : e.klasse_id;
     krevKlasse(meg, klasseId);
     const stamklasse = b.stamklasseId !== undefined ? finnStamklasse(b.stamklasseId) : e.stamklasse_id;
@@ -1207,7 +1213,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       if (e.status === 'venter') feil(400, 'Godkjenn eller avvis kontoen først.');
       status = b.status;
     }
-    db.prepare('UPDATE brukere SET navn = ?, klasse_id = ?, stamklasse_id = ?, status = ? WHERE id = ?').run(navn, klasseId, stamklasse, status, e.id);
+    db.prepare('UPDATE brukere SET navn = ?, epost = ?, klasse_id = ?, stamklasse_id = ?, status = ? WHERE id = ?').run(navn, epost, klasseId, stamklasse, status, e.id);
     if (e.klasse_id && e.klasse_id !== klasseId) { fjernAnsvar(e.id, e.klasse_id); forlatRisiko(e.id, e.klasse_id); }   // flyttet: ansvar og risikovurderinger i den gamle gruppa slippes
     if (status === 'stengt') A.slettAlleOkter(db, e.id);
     return brukerUt(hentElev(e.id));

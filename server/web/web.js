@@ -695,13 +695,13 @@ async function visKlasser() {
         ${venter.map(e => `<div class="w-venter-rad"><input type="text" value="${esc(e.navn)}" data-vnavn="${e.id}" maxlength="60" title="Du kan rette navnet før du godkjenner">
           <span class="smaa w-ell">${esc(e.epost)}</span>
           <select class="w-rad-velger" data-vklasse="${e.id}" title="Klassen eleven valgte">${klasseValgHtml(e.stamklasseId)}</select>
-          <div class="w-knapper"><button class="btn liten" data-godkjenn="${e.id}">Godkjenn</button><button class="btn fare liten" data-avvis="${e.id}">Avvis</button></div></div>`).join('')}
+          <div class="w-knapper"><button class="lenkeknapp" data-endreelev="${e.id}" title="Endre e-post">E-post</button><button class="btn liten" data-godkjenn="${e.id}">Godkjenn</button><button class="btn fare liten" data-avvis="${e.id}">Avvis</button></div></div>`).join('')}
         <div class="smaa" style="margin-top:6px">Sjekk at du kjenner igjen navnet og e-posten, og at klassen stemmer.</div></div>` : ''}
       ${elever.length ? `<div class="w-tabell"><table class="w-elevtabell"><thead><tr><th>Navn</th><th>E-post</th><th>Gruppe</th><th>Klasse</th><th></th></tr></thead><tbody>
         ${elever.map(e => `<tr data-elevrad="${e.id}"><td>${navnCelle(e)}</td><td class="smaa">${esc(e.epost)}</td>
           <td><select class="w-rad-velger" data-flytt="${e.id}" title="Flytt til en annen gruppe">${gruppeValg(e.klasseId)}</select></td>
           <td><select class="w-rad-velger" data-flyttk="${e.id}" title="Bytt klasse">${klasseValgHtml(e.stamklasseId)}</select></td>
-          <td><div class="w-knapper"><button class="lenkeknapp" data-bilde="${e.id}">${e.bilde ? 'Bytt bilde' : 'Bilde'}</button><button class="lenkeknapp" data-nullstill="${e.id}">Passord</button>
+          <td><div class="w-knapper"><button class="lenkeknapp" data-endreelev="${e.id}" title="Endre navn eller e-post">Endre</button><button class="lenkeknapp" data-bilde="${e.id}">${e.bilde ? 'Bytt bilde' : 'Bilde'}</button><button class="lenkeknapp" data-nullstill="${e.id}">Passord</button>
             <button class="lenkeknapp ${e.status === 'aktiv' ? '' : ''}" data-steng="${e.id}" data-status="${e.status}">${e.status === 'aktiv' ? 'Steng' : 'Åpne'}</button>${erAdmin ? `<button class="lenkeknapp fare" data-slettelev="${e.id}">Slett …</button>` : ''}</div></td></tr>`).join('')}
         </tbody></table></div>` : '<div class="tom">Ingen godkjente elever i gruppa ennå. Gi elevene gruppekoden, så registrerer de seg selv.</div>'}
     </div>`;
@@ -768,6 +768,20 @@ async function visKlasser() {
     const steng = b.dataset.status === 'aktiv';
     if (steng && !await bekreft('Eleven blir logget ut og kan ikke logge inn før du åpner kontoen igjen. Loggene blir liggende.', { ja: 'Steng', fare: true })) return;
     if (await prov(() => patch(`/elever/${b.dataset.steng}`, { status: steng ? 'stengt' : 'aktiv' }))) visKlasser();
+  });
+  $$('[data-endreelev]').forEach(b => b.onclick = () => {
+    const e = [...elever, ...(venter || [])].find(x => x.id === b.dataset.endreelev); if (!e) return;
+    const m = modal(`<h2>Endre elev</h2><p>Eleven logger inn med e-postadressen. Gi eleven beskjed hvis du endrer den.</p><form id="ee">
+      <label class="felt"><span>Navn *</span><input type="text" name="navn" value="${esc(e.navn)}" maxlength="60" required></label>
+      <label class="felt"><span>E-post *</span><input type="email" name="epost" value="${esc(e.epost)}" maxlength="200" required></label>
+      <div class="laasfeil" id="eefeil"></div><div class="knapper"><button type="button" class="btn sek" data-avbryt>Avbryt</button><button class="btn">Lagre</button></div></form>`);
+    $('[data-avbryt]', m.el).onclick = m.lukk;
+    $('#ee', m.el).onsubmit = async ev => {
+      ev.preventDefault(); const f = ev.target;
+      const r = await prov(() => patch(`/elever/${e.id}`, { navn: f.navn.value, epost: f.epost.value }), $('#eefeil', m.el));
+      if (!r) return;
+      m.lukk(); sokData = null; toast(r.epost !== e.epost ? `E-posten er endret til ${r.epost}.` : 'Eleven er lagret.'); visKlasser();
+    };
   });
   $$('[data-nullstill]').forEach(b => b.onclick = async () => {
     if (!await bekreft('Eleven får et midlertidig passord og må velge et nytt ved neste innlogging.', { ja: 'Lag nytt passord', tittel: 'Nytt passord?' })) return;

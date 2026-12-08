@@ -696,3 +696,12 @@ test('Elevnumre som navn sorteres som tall (1, 2, 10)', async () => {
   const l = (await admin.get(`/api/elever?klasse=${g.id}`)).data.map(e => e.navn);
   assert.deepEqual(l, ['1', '2', '10']);
 });
+
+test('Læreren kan endre e-posten til en elev, men ikke til en som er i bruk', async () => {
+  const [a, b] = (await admin.get('/api/elever?status=aktiv')).data;
+  const r = await admin.patch('/api/elever/' + a.id, { epost: '  Ny.Adresse@OFK.no ' });
+  assert.equal(r.status, 200); assert.equal(r.data.epost, 'ny.adresse@ofk.no');
+  assert.equal((await admin.patch('/api/elever/' + b.id, { epost: 'ny.adresse@ofk.no' })).status, 409);
+  assert.equal((await admin.patch('/api/elever/' + b.id, { epost: 'ikke-en-adresse' })).status, 400);
+  assert.equal((await admin.patch('/api/elever/' + a.id, { epost: 'ny.adresse@ofk.no' })).status, 200);   // samme adresse på seg selv er greit
+});
