@@ -516,9 +516,17 @@ test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen f
     return { k, id: e.id };
   };
   const a = await ny('Anna', gA), b = await ny('Bjarne', gB);
-  // elev kan ikke lage prosjekt
-  assert.equal((await a.k.post('/api/prosjekter', { navn: 'X', gruppeId: gA.id })).status, 403);
+  // elev lager prosjekt – alltid i sin egen gruppe, selv om en annen gruppe sendes med
+  const ep = (await a.k.post('/api/prosjekter', { navn: 'Elevprosjekt', gruppeId: gB.id })).data;
+  assert.equal(ep.gruppeId, gA.id); assert.equal(ep.avLaerer, false); assert.equal(ep.kanSlette, true);
+  assert.equal((await b.k.get('/api/prosjekter')).data.prosjekter.length, 0);   // annen gruppe ser det ikke
+  assert.equal((await b.k.del('/api/prosjekter/' + ep.id)).status, 404);
+  assert.equal((await a.k.put('/api/prosjekter/' + ep.id, { gruppeId: gB.id })).status, 403);
+  assert.equal((await a.k.del('/api/prosjekter/' + ep.id)).status, 200);
   const p = (await admin.post('/api/prosjekter', { navn: 'Båser', gruppeId: gA.id, ansvarlig: a.id, start: '2026-12-01', frist: '2026-11-01' })).data;
+  // lærerens prosjekt: eleven kan endre, men ikke slette
+  assert.equal((await a.k.put('/api/prosjekter/' + p.id, { beskrivelse: 'Fra eleven' })).status, 200);
+  assert.equal((await a.k.del('/api/prosjekter/' + p.id)).status, 403);
   assert.equal(p.frist, '2026-12-01');   // frist før start blir lik start
   // ansvarlig må være i gruppa
   assert.equal((await admin.put('/api/prosjekter/' + p.id, { ansvarlig: b.id })).status, 400);
@@ -533,9 +541,6 @@ test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen f
   assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter[0].status, 'Pågår');
   await a.k.put('/api/oppgaver/' + o.id, { kolonne: 'ferdig', fremdrift: 100 });
   assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter[0].status, 'Ferdig');
-  // elev kan ikke endre eller slette prosjektet
-  assert.equal((await a.k.put('/api/prosjekter/' + p.id, { navn: 'Hei' })).status, 403);
-  assert.equal((await a.k.del('/api/prosjekter/' + p.id)).status, 403);
   // flytt Anna til gruppe B: hun mister prosjektet, og ansvaret hennes i gruppe A blir tomt
   const o2 = (await admin.post('/api/oppgaver', { prosjektId: p.id, tittel: 'Annas oppgave', ansvarlig: a.id })).data;
   await admin.patch(`/api/elever/${a.id}`, { klasseId: gB.id });

@@ -601,7 +601,11 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     ...db.prepare(`SELECT id, navn, rolle FROM brukere WHERE status = 'aktiv' AND (rolle = 'admin' OR (rolle = 'laerer' AND id IN (SELECT laerer_id FROM laerer_klasser WHERE klasse_id = ?))) ORDER BY navn COLLATE NOCASE`).all(gruppe)
   ].map(x => ({ id: x.id, navn: x.navn, rolle: x.rolle }));
   const ansvarligOk = (gruppe, id) => { const v = tekst(id, 40); if (!v) return null; if (!personerFor(gruppe).some(x => x.id === v)) feil(400, 'Den ansvarlige må være elev i gruppa eller lærer.'); return v; };
-  const prosjektUt = (p) => ({ id: p.id, gruppeId: p.gruppe_id, navn: p.navn, beskrivelse: p.beskrivelse, ansvarlig: p.ansvarlig || '', start: p.start, frist: p.frist, status: p.status, opprettet: p.opprettet, endret: p.endret });
+  // Elever lager, endrer og sletter prosjekter i sin egen gruppe. Lærerens prosjekter kan de endre, men ikke slette.
+  const lagetAvLaerer = (p) => { const r = p.av && db.prepare('SELECT rolle FROM brukere WHERE id = ?').get(p.av)?.rolle; return r === 'laerer' || r === 'admin'; };
+  const kanSletteProsjekt = (meg, p) => erLaerer(meg) || !lagetAvLaerer(p);
+  const prosjektUt = (p, meg) => ({ id: p.id, gruppeId: p.gruppe_id, navn: p.navn, beskrivelse: p.beskrivelse, ansvarlig: p.ansvarlig || '', start: p.start, frist: p.frist, status: p.status, opprettet: p.opprettet, endret: p.endret,
+    av: p.av || '', avNavn: p.av ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(p.av)?.navn || '') : '', avLaerer: lagetAvLaerer(p), kanSlette: meg ? kanSletteProsjekt(meg, p) : false });
   const oppgaveUt = (o) => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, beskrivelse: o.beskrivelse, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist, kolonne: o.kolonne, fremdrift: o.fremdrift, risikoId: o.risiko_id || '', endret: o.endret });
   // Prosjektet går til «Pågår» når en oppgave startes, og til «Ferdig» når alle er ferdige (som i 1.22)
   function oppdaterProsjektStatus(pid) {
@@ -633,8 +637,9 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     const ider = liste.map(p => p.id);
     const oppgaver = ider.length ? db.prepare(`SELECT * FROM oppgaver WHERE prosjekt_id IN (${ider.map(() => '?').join(',')}) ORDER BY opprettet`).all(...ider) : [];
     const grupper = [...new Set(liste.map(p => p.gruppe_id))];
-    // grupper læreren kan lage prosjekter i
-    const mineGrupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id)) : [];
+    // grupper man kan lage prosjekter i: lærerens grupper, eller elevens egen gruppe
+    const mineGrupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id))
+      : (meg.klasse_id && !meg.arkivert ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').all(meg.klasse_id) : []);
     const personer = {};
     for (const g of new Set([...grupper, ...mineGrupper.map(k => k.id)])) personer[g] = personerFor(g);
     const gruppeNavn = Object.fromEntries(db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe'").all().filter(k => grupper.includes(k.id) || mineGrupper.some(m => m.id === k.id)).map(k => [k.id, k.navn]));
@@ -650,7 +655,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     }
     const vurderinger = db.prepare('SELECT id, tittel, gruppe_id, prosjekt_id FROM risiko ORDER BY dato DESC').all()
       .filter(rv => serRisiko(meg, db.prepare('SELECT * FROM risiko WHERE id = ?').get(rv.id))).map(rv => ({ id: rv.id, tittel: rv.tittel, gruppeId: rv.gruppe_id, prosjektId: rv.prosjekt_id || '' }));
-    return { prosjekter: liste.map(prosjektUt), oppgaver: oppgaver.map(oppgaveUt), personer, grupper: gruppeNavn, kanLage: erLaerer(meg), mineGrupper, risikoMerker: merker, vurderinger };
+    return { prosjekter: liste.map(p => prosjektUt(p, meg)), oppgaver: oppgaver.map(oppgaveUt), personer, grupper: gruppeNavn, kanLage: mineGrupper.length > 0, erLaerer: erLaerer(meg), mineGrupper, risikoMerker: merker, vurderinger };
   });
   const lesProsjekt = (b, gammel) => {
     const navn = b.navn !== undefined ? tekst(b.navn, 100) : gammel?.navn;
@@ -660,28 +665,31 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     if (start && frist && frist < start) frist = start;
     return { navn, status, start, frist, beskrivelse: b.beskrivelse !== undefined ? tekst(b.beskrivelse, 4000) : (gammel?.beskrivelse || '') };
   };
+  const elevGruppe = (meg) => { if (!meg.klasse_id || meg.arkivert) feil(403, 'Du er ikke med i noen gruppe.'); return meg.klasse_id; };
   rute('POST', '/api/prosjekter', async ({ req, meg }) => {
-    krevLaerer(meg);
     const b = await lesJson(req);
-    const gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe);
+    let gruppe;
+    if (erLaerer(meg)) { gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe); }
+    else gruppe = elevGruppe(meg);   // elever lager bare prosjekter i sin egen gruppe
     const v = lesProsjekt(b), id = A.nyId(), t = A.naa();
     db.prepare('INSERT INTO prosjekter (id, gruppe_id, navn, beskrivelse, ansvarlig, start, frist, status, av, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, gruppe, v.navn, v.beskrivelse, ansvarligOk(gruppe, b.ansvarlig), v.start, v.frist, v.status, meg.id, t, t);
-    return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id));
+    return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id), meg);
   });
   rute('PUT', '/api/prosjekter/:id', async ({ req, meg, p }) => {
-    krevLaerer(meg);
     const g = hentProsjekt(meg, p.id), b = await lesJson(req);
-    const gruppe = b.gruppeId !== undefined ? finnGruppe(tekst(b.gruppeId, 40)) : g.gruppe_id; krevKlasse(meg, gruppe);
+    let gruppe = g.gruppe_id;
+    if (erLaerer(meg)) { if (b.gruppeId !== undefined) gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe); }
+    else if (b.gruppeId !== undefined && b.gruppeId !== g.gruppe_id) feil(403, 'Prosjektet kan ikke flyttes til en annen gruppe.');
     const v = lesProsjekt(b, g);
     const ansvarlig = b.ansvarlig !== undefined ? ansvarligOk(gruppe, b.ansvarlig) : g.ansvarlig;
     db.prepare('UPDATE prosjekter SET gruppe_id = ?, navn = ?, beskrivelse = ?, ansvarlig = ?, start = ?, frist = ?, status = ?, endret = ? WHERE id = ?')
       .run(gruppe, v.navn, v.beskrivelse, ansvarlig, v.start, v.frist, v.status, A.naa(), g.id);
-    return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(g.id));
+    return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(g.id), meg);
   });
   rute('DELETE', '/api/prosjekter/:id', ({ meg, p }) => {
-    krevLaerer(meg);
     const g = hentProsjekt(meg, p.id);
+    if (!kanSletteProsjekt(meg, g)) feil(403, 'Prosjekter læreren har laget, kan bare lærerne slette.');
     db.prepare('UPDATE risiko SET prosjekt_id = NULL WHERE prosjekt_id = ?').run(g.id);
     db.prepare('DELETE FROM prosjekter WHERE id = ?').run(g.id);   // oppgavene slettes automatisk
     return { ok: true };

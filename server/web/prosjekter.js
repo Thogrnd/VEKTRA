@@ -121,10 +121,10 @@ async function redigerProsjekt(p) {
   const gruppe = p?.gruppeId || (PL.mineGrupper.find(g => g.id === valgtKlasse) || PL.mineGrupper[0]).id;
   const r = await plSkjema({
     tittel: ny ? 'Nytt prosjekt' : 'Rediger prosjekt',
-    slett: ny ? null : { tekst: `Prosjektet «${esc(p.navn)}» og alle oppgavene i det slettes. Dette kan ikke angres.`, fn: async () => { if (await prov(() => slett('/prosjekter/' + p.id))) { toast('Prosjektet er slettet.'); await plHent(); visSide(); } } },
+    slett: ny || !p.kanSlette ? null : { tekst: `Prosjektet «${esc(p.navn)}» og alle oppgavene i det slettes. Dette kan ikke angres.`, fn: async () => { if (await prov(() => slett('/prosjekter/' + p.id))) { toast('Prosjektet er slettet.'); await plHent(); visSide(); } } },
     felt: [
       { navn: 'navn', etikett: 'Prosjektnavn', verdi: p?.navn, kreves: true },
-      { navn: 'gruppeId', etikett: 'Gruppe som har tilgang', type: 'select', valg: PL.mineGrupper.map(g => [g.id, g.navn]), verdi: gruppe, halv: true },
+      { navn: 'gruppeId', etikett: 'Gruppe som har tilgang', type: 'select', valg: (PL.erLaerer ? PL.mineGrupper : PL.mineGrupper.filter(g => g.id === gruppe)).map(g => [g.id, g.navn]), verdi: gruppe, halv: true },
       { navn: 'ansvarlig', etikett: 'Ansvarlig', type: 'select', valg: personValg(gruppe), verdi: p ? p.ansvarlig : meg.id, halv: true },
       { navn: 'start', etikett: 'Start', type: 'date', verdi: p?.start ?? idag(), halv: true },
       { navn: 'frist', etikett: 'Frist', type: 'date', verdi: p?.frist, halv: true },
@@ -133,11 +133,16 @@ async function redigerProsjekt(p) {
     ],
     etter: (f) => {
       koblAnsvarlig(f, f.gruppeId, (g) => g);
-      f.insertAdjacentHTML('afterbegin', '<p class="smaa" style="margin:-6px 0 12px;line-height:1.5">Alle elevene i gruppa ser prosjektet og kan lage og endre oppgaver. Flyttes en elev til en annen gruppe, følger tilgangen med, og ansvaret eleven hadde her blir stående tomt til du velger en ny.</p>');
+      if (!PL.erLaerer) f.gruppeId.disabled = true;
+      const av = p?.avNavn ? `Laget av ${esc(p.avNavn)}${p.avLaerer ? ' (lærer)' : ''}. ` : '';
+      f.insertAdjacentHTML('afterbegin', PL.erLaerer
+        ? `<p class="smaa" style="margin:-6px 0 12px;line-height:1.5">${av}Alle elevene i gruppa ser prosjektet og kan endre det og lage oppgaver. Flyttes en elev til en annen gruppe, følger tilgangen med, og ansvaret eleven hadde her blir stående tomt til du velger en ny.</p>`
+        : `<p class="smaa" style="margin:-6px 0 12px;line-height:1.5">${av}Prosjektet hører til gruppa di. Alle i gruppa og lærerne ser det og kan endre det.${p && !p.kanSlette ? ' Prosjekter læreren har laget, kan bare lærerne slette.' : ''}</p>`);
     }
   });
   if (!r) return;
   if (r.start && r.frist && r.frist < r.start) toast('Fristen kan ikke være før start. Fristen ble satt lik start.', true);
+  if (!PL.erLaerer) delete r.gruppeId;
   const ok = await prov(() => ny ? post('/prosjekter', r) : put('/prosjekter/' + p.id, r));
   if (ok) { toast(ny ? 'Prosjektet er laget.' : 'Prosjektet er lagret.'); await plHent(); visSide(); }
 }
@@ -197,11 +202,11 @@ async function visProsjekter() {
   if (!await plHent()) return;
   const liste = [...PL.prosjekter].sort((a, b) => (a.status === 'Ferdig') - (b.status === 'Ferdig') || (a.frist || '9').localeCompare(b.frist || '9'));
   const aktive = PL.prosjekter.filter(p => p.status !== 'Ferdig');
-  const tomTekst = PL.kanLage ? 'Ingen prosjekter ennå. Lag det første med «+ Nytt prosjekt».' : 'Gruppa di har ingen prosjekter ennå. Læreren lager prosjektene.';
+  const tomTekst = PL.kanLage ? 'Ingen prosjekter ennå. Lag det første med «+ Nytt prosjekt».' : 'Du er ikke med i noen gruppe ennå.';
   $('#innhold').innerHTML = sidehode('Prosjekter', `${aktive.length} aktive · ${PL.prosjekter.length - aktive.length} ferdige`, PL.kanLage ? '<button class="btn" id="nytt">+ Nytt prosjekt</button>' : '') +
-    `<div class="grid"><div class="kort s12 lilla">${liste.length ? `<div class="w-tabell"><table><thead><tr><th>Prosjekt</th><th>Gruppe</th><th>Ansvarlig</th><th>Start</th><th>Frist</th><th>Fremdrift</th><th>Status</th><th></th></tr></thead><tbody>
+    `<div class="grid"><div class="kort s12 lilla">${liste.length ? `<div class="w-tabell"><table><thead><tr><th>Prosjekt</th><th>Gruppe</th><th>Laget av</th><th>Ansvarlig</th><th>Start</th><th>Frist</th><th>Fremdrift</th><th>Status</th><th></th></tr></thead><tbody>
       ${liste.map(p => `<tr class="klikk" data-p="${p.id}" style="cursor:pointer"><td><b><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${prosjektFarge(p)};margin-right:8px"></span>${esc(p.navn)}</b>${p.beskrivelse ? `<div class="smaa" style="margin-top:3px">${esc(p.beskrivelse.slice(0, 90))}${p.beskrivelse.length > 90 ? '…' : ''}</div>` : ''}</td>
-        <td>${esc(plGruppeNavn(p.gruppeId))}</td><td>${esc(personNavn(p.ansvarlig) || '–')}</td><td>${visDato(p.start)}</td><td>${fristTekst(p.frist, p.status === 'Ferdig')}</td>
+        <td>${esc(plGruppeNavn(p.gruppeId))}</td><td class="smaa">${esc(p.avNavn || '–')}${p.avLaerer ? ' (lærer)' : ''}</td><td>${esc(personNavn(p.ansvarlig) || '–')}</td><td>${visDato(p.start)}</td><td>${fristTekst(p.frist, p.status === 'Ferdig')}</td>
         <td>${fremdriftBar(prosjektFremdrift(p), prosjektFarge(p))}</td><td>${st(p.status, P_STATUS_KL[p.status])}</td>
         <td><button class="lenkeknapp vis-oppg" data-p="${p.id}">Oppgaver (${PL.oppgaver.filter(o => o.prosjektId === p.id).length})</button></td></tr>`).join('')}
     </tbody></table></div>` : `<div class="tom">${tomTekst}</div>`}</div></div>`;
