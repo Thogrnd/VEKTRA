@@ -519,7 +519,9 @@ test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen f
   // elev lager prosjekt – alltid i sin egen gruppe, selv om en annen gruppe sendes med
   const ep = (await a.k.post('/api/prosjekter', { navn: 'Elevprosjekt', gruppeId: gB.id })).data;
   assert.equal(ep.gruppeId, gA.id); assert.equal(ep.avLaerer, false); assert.equal(ep.kanSlette, true);
-  assert.equal((await b.k.get('/api/prosjekter')).data.prosjekter.length, 0);   // annen gruppe ser det ikke
+  const seB = (await b.k.get('/api/prosjekter')).data.prosjekter.find(x => x.id === ep.id);   // annen gruppe kan lese, ikke endre
+  assert.deepEqual([seB.kanEndre, seB.kanSlette], [false, false]);
+  assert.equal((await b.k.put('/api/prosjekter/' + ep.id, { navn: 'Hei' })).status, 404);
   assert.equal((await b.k.del('/api/prosjekter/' + ep.id)).status, 404);
   assert.equal((await a.k.put('/api/prosjekter/' + ep.id, { gruppeId: gB.id })).status, 403);
   assert.equal((await a.k.del('/api/prosjekter/' + ep.id)).status, 200);
@@ -531,8 +533,8 @@ test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen f
   // ansvarlig må være i gruppa
   assert.equal((await admin.put('/api/prosjekter/' + p.id, { ansvarlig: b.id })).status, 400);
   // Anna ser prosjektet, Bjarne ikke
-  assert.deepEqual((await a.k.get('/api/prosjekter')).data.prosjekter.map(x => x.navn), ['Båser']);
-  assert.equal((await b.k.get('/api/prosjekter')).data.prosjekter.length, 0);
+  assert.deepEqual((await a.k.get('/api/prosjekter')).data.prosjekter.filter(x => x.gruppeId === gA.id).map(x => x.navn), ['Båser']);
+  assert.equal((await b.k.get('/api/prosjekter')).data.prosjekter.find(x => x.id === p.id).kanEndre, false);
   // Anna lager og flytter oppgaver; prosjektstatus følger
   const o = (await a.k.post('/api/oppgaver', { prosjektId: p.id, tittel: 'Kappe stendere', ansvarlig: a.id })).data;
   assert.equal(o.kolonne, 'gjore');
@@ -547,7 +549,7 @@ test('Prosjektledelse: gruppa ser prosjektet, elever lager oppgaver, tilgangen f
   const etter = (await admin.get('/api/prosjekter')).data;
   assert.equal(etter.prosjekter.find(x => x.id === p.id).ansvarlig, '');
   assert.equal(etter.oppgaver.find(x => x.id === o2.id).ansvarlig, '');
-  assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter.length, 0);
+  assert.equal((await a.k.get('/api/prosjekter')).data.prosjekter.find(x => x.id === p.id).kanEndre, false);
   assert.equal((await a.k.put('/api/oppgaver/' + o.id, { kolonne: 'gjore' })).status, 404);
   // flytt Bjarne til gruppe A: han får prosjektet
   await admin.patch(`/api/elever/${b.id}`, { klasseId: gA.id });
@@ -574,11 +576,11 @@ test('Risikovurderinger: felles i gruppa, levering og lærerens vurdering, tilga
   const o = (await a.k.post('/api/oppgaver', { prosjektId: p.id, tittel: 'Kappe stendere' })).data;
   // Rita lager vurdering; Rolf ser den ikke før han er med
   const v = (await a.k.post('/api/risiko', { tittel: 'Kappe stendere', prosjektId: p.id })).data;
-  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 0);
+  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.some(x => x.id === v.id), false);
   assert.equal((await a.k.put(`/api/risiko/${v.id}/med`, { med: [a.id, c.id] })).status, 400);   // annen gruppe
   assert.equal((await a.k.put(`/api/risiko/${v.id}/med`, { med: [a.id, b.id] })).status, 200);
-  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 1);
-  assert.equal((await c.k.get('/api/risiko')).data.vurderinger.length, 0);
+  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.some(x => x.id === v.id), true);
+  assert.equal((await c.k.get('/api/risiko')).data.vurderinger.some(x => x.id === v.id), false);   // elevens egen vurdering vises ikke for andre grupper
   // Rolf fyller ut og kobler oppgaven; ansvar må være en som er med
   const rader = [{ fare: 'Kutt fra kappsag', s: 3, k: 4, tiltak: 'Verneutstyr', s2: 1, k2: 4, ansvar: [a.id, c.id], oppgaveId: o.id }];
   const lagret = (await b.k.put('/api/risiko/' + v.id, { rader })).data;
@@ -593,7 +595,7 @@ test('Risikovurderinger: felles i gruppa, levering og lærerens vurdering, tilga
   assert.equal((await a.k.put('/api/risiko/' + v.id, { tittel: 'Kappe stendere (rettet)' })).status, 200);
   // Rolf flyttes til gruppe 2: mister tilgangen og er ikke lenger med
   await admin.patch(`/api/elever/${b.id}`, { klasseId: g2.id });
-  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 0);
+  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.some(x => x.id === v.id), false);
   assert.deepEqual((await a.k.get('/api/risiko')).data.vurderinger[0].med.map(x => x.navn), ['Rita']);
   // Rolf kan ikke slette (ikke eier); Rita kan ikke slette etter levering, men lærer kan
   assert.equal((await admin.del('/api/klasser/' + g1.id)).status, 409);
@@ -602,8 +604,10 @@ test('Risikovurderinger: felles i gruppa, levering og lærerens vurdering, tilga
   // vurdering læreren lager, er for hele gruppa
   const lv = (await admin.post('/api/risiko', { gruppeId: g1.id, tittel: 'Felles for gruppa' })).data;
   assert.equal(lv.heleGruppa, true);
-  assert.deepEqual((await a.k.get('/api/risiko')).data.vurderinger.map(x => x.tittel), ['Felles for gruppa']);
-  assert.equal((await b.k.get('/api/risiko')).data.vurderinger.length, 0);   // Rolf er i gruppe 2 nå
+  assert.deepEqual((await a.k.get('/api/risiko')).data.vurderinger.filter(x => x.gruppeId === g1.id).map(x => x.tittel), ['Felles for gruppa']);
+  const lesRolf = (await b.k.get('/api/risiko')).data.vurderinger.find(x => x.id === lv.id);   // Rolf er i gruppe 2 nå: kan lese, ikke endre
+  assert.deepEqual([lesRolf.kunLese, lesRolf.kanEndre], [true, false]);
+  assert.equal((await b.k.put('/api/risiko/' + lv.id, { tittel: 'Rolf' })).status, 404);
   assert.equal((await a.k.put('/api/risiko/' + lv.id, { tittel: 'Felles (Rita endret)' })).status, 200);
 });
 
@@ -623,7 +627,9 @@ test('Avvik: hele gruppa ser dem, den som meldte retter mens åpent, lærer og a
   assert.match(av.kode, /^AV-2026-\d+$/);
   assert.deepEqual(av.merkelapper, ['sag']);
   assert.equal((await b.k.get('/api/avvik')).data.avvik.length, 1);   // hele gruppa ser det
-  assert.equal((await c.k.get('/api/avvik')).data.avvik.length, 0);   // annen gruppe ikke
+  const lesCato = (await c.k.get('/api/avvik')).data.avvik.find(x => x.id === av.id);   // annen gruppe kan lese, ikke endre
+  assert.deepEqual([lesCato.kunLese, lesCato.kanRegistrering, lesCato.kanFolgeOpp, lesCato.kanSlette], [true, false, false, false]);
+  assert.equal((await c.k.put('/api/avvik/' + av.id, { tittel: 'Cato' })).status, 404);
   // Berit (ansvarlig) kan følge opp, men ikke endre registreringen
   assert.equal((await b.k.put('/api/avvik/' + av.id, { tittel: 'Hei' })).status, 403);
   assert.equal((await b.k.put('/api/avvik/' + av.id, { status: 'Under arbeid', utfort: 'Strammet' })).data.status, 'Under arbeid');
@@ -638,7 +644,7 @@ test('Avvik: hele gruppa ser dem, den som meldte retter mens åpent, lærer og a
   const opp = await admin.kall('POST', `/api/avvik/${av.id}/bilder`, new Uint8Array(png), { 'Content-Type': 'image/png', 'X-Filnavn': 'klinge.png' });
   assert.equal(opp.status, 200);
   assert.equal((await b.k.kall('GET', '/api/avvik-bilde/' + opp.data.fil)).status, 200);
-  assert.equal((await c.k.kall('GET', '/api/avvik-bilde/' + opp.data.fil)).status, 404);
+  assert.equal((await c.k.kall('GET', '/api/avvik-bilde/' + opp.data.fil)).status, 200);   // andre grupper kan se bildet
   // Berit flyttes: ansvaret blir tomt
   await admin.patch(`/api/elever/${b.id}`, { klasseId: g2.id });
   assert.equal((await admin.get('/api/avvik')).data.avvik.find(x => x.id === av.id).ansvarlig, '');

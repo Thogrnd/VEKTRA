@@ -594,6 +594,12 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const KOLONNER = ['gjore', 'pagar', 'ferdig'];
   const datoOk = (v) => { const t = tekst(v, 10); return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : ''; };
   const serProsjekt = (meg, p) => p && (erLaerer(meg) ? harKlasse(meg, p.gruppe_id) : (meg.klasse_id === p.gruppe_id && !meg.arkivert));
+  // Prosjektledelse: elever kan LESE alle gruppene (bare endre i sin egen); lærere ser gruppene de har tilgang til
+  const erGruppe = (g) => !!g && !!db.prepare("SELECT 1 FROM klasser WHERE id = ? AND type = 'gruppe'").get(g);
+  const lesGruppe = (meg, g) => erLaerer(meg) ? harKlasse(meg, g) : (!!meg.klasse_id && !meg.arkivert && erGruppe(g));
+  const valgGrupper = (meg) => db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all()
+    .filter(k => erLaerer(meg) ? harKlasse(meg, k.id) : (!!meg.klasse_id && !meg.arkivert));
+  const gruppeValg = (meg) => ({ valgGrupper: valgGrupper(meg), minGruppe: erLaerer(meg) ? '' : (meg.arkivert ? '' : meg.klasse_id || '') });
   const hentProsjekt = (meg, id) => { const p = db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id); if (!serProsjekt(meg, p)) feil(404, 'Fant ikke prosjektet.'); return p; };
   // hvem kan være ansvarlig: elevene i gruppa og lærerne som har tilgang til gruppa (admin alltid)
   const personerFor = (gruppe) => [
@@ -605,7 +611,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const lagetAvLaerer = (p) => { const r = p.av && db.prepare('SELECT rolle FROM brukere WHERE id = ?').get(p.av)?.rolle; return r === 'laerer' || r === 'admin'; };
   const kanSletteProsjekt = (meg, p) => erLaerer(meg) || !lagetAvLaerer(p);
   const prosjektUt = (p, meg) => ({ id: p.id, gruppeId: p.gruppe_id, navn: p.navn, beskrivelse: p.beskrivelse, ansvarlig: p.ansvarlig || '', start: p.start, frist: p.frist, status: p.status, opprettet: p.opprettet, endret: p.endret,
-    av: p.av || '', avNavn: p.av ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(p.av)?.navn || '') : '', avLaerer: lagetAvLaerer(p), kanSlette: meg ? kanSletteProsjekt(meg, p) : false });
+    av: p.av || '', avNavn: p.av ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(p.av)?.navn || '') : '', avLaerer: lagetAvLaerer(p),
+    kanEndre: meg ? !!serProsjekt(meg, p) : false, kanSlette: meg ? !!serProsjekt(meg, p) && kanSletteProsjekt(meg, p) : false });
   const oppgaveUt = (o) => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, beskrivelse: o.beskrivelse, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist, kolonne: o.kolonne, fremdrift: o.fremdrift, risikoId: o.risiko_id || '', endret: o.endret });
   // Prosjektet går til «Pågår» når en oppgave startes, og til «Ferdig» når alle er ferdige (som i 1.22)
   function oppdaterProsjektStatus(pid) {
@@ -633,7 +640,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     }
   }
   rute('GET', '/api/prosjekter', ({ meg }) => {
-    let liste = db.prepare('SELECT * FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, p));
+    let liste = db.prepare('SELECT * FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, p) || lesGruppe(meg, p.gruppe_id));
+    const valg = gruppeValg(meg);
     const ider = liste.map(p => p.id);
     const oppgaver = ider.length ? db.prepare(`SELECT * FROM oppgaver WHERE prosjekt_id IN (${ider.map(() => '?').join(',')}) ORDER BY opprettet`).all(...ider) : [];
     const grupper = [...new Set(liste.map(p => p.gruppe_id))];
@@ -642,7 +650,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       : (meg.klasse_id && !meg.arkivert ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').all(meg.klasse_id) : []);
     const personer = {};
     for (const g of new Set([...grupper, ...mineGrupper.map(k => k.id)])) personer[g] = personerFor(g);
-    const gruppeNavn = Object.fromEntries(db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe'").all().filter(k => grupper.includes(k.id) || mineGrupper.some(m => m.id === k.id)).map(k => [k.id, k.navn]));
+    const gruppeNavn = Object.fromEntries(db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe'").all().filter(k => grupper.includes(k.id) || mineGrupper.some(m => m.id === k.id) || valg.valgGrupper.some(m => m.id === k.id)).map(k => [k.id, k.navn]));
     // risiko for oppgavene (🛡 før → etter) og vurderingene man kan koble oppgaver til
     const merker = {};
     for (const o of oppgaver.filter(x => x.risiko_id)) {
@@ -651,11 +659,11 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
       const rader = JSON.parse(rv.rader).filter(x => x.oppgaveId === o.id);
       const forV = rader.length ? Math.max(...rader.map(x => (+x.s || 0) * (+x.k || 0))) : null;
       const etterL = rader.map(x => (+x.s2 && +x.k2) ? x.s2 * x.k2 : null);
-      merker[o.id] = { risikoId: rv.id, rader: rader.length, for: forV, etter: rader.length && etterL.every(x => x !== null) ? Math.max(...etterL) : null, kanApne: serRisiko(meg, rv) };
+      merker[o.id] = { risikoId: rv.id, rader: rader.length, for: forV, etter: rader.length && etterL.every(x => x !== null) ? Math.max(...etterL) : null, kanApne: lesRisiko(meg, rv) };
     }
     const vurderinger = db.prepare('SELECT id, tittel, gruppe_id, prosjekt_id FROM risiko ORDER BY dato DESC').all()
       .filter(rv => serRisiko(meg, db.prepare('SELECT * FROM risiko WHERE id = ?').get(rv.id))).map(rv => ({ id: rv.id, tittel: rv.tittel, gruppeId: rv.gruppe_id, prosjektId: rv.prosjekt_id || '' }));
-    return { prosjekter: liste.map(p => prosjektUt(p, meg)), oppgaver: oppgaver.map(oppgaveUt), personer, grupper: gruppeNavn, kanLage: mineGrupper.length > 0, erLaerer: erLaerer(meg), mineGrupper, risikoMerker: merker, vurderinger };
+    return { prosjekter: liste.map(p => prosjektUt(p, meg)), oppgaver: oppgaver.map(oppgaveUt), personer, grupper: gruppeNavn, kanLage: mineGrupper.length > 0, erLaerer: erLaerer(meg), mineGrupper, ...valg, risikoMerker: merker, vurderinger };
   });
   const lesProsjekt = (b, gammel) => {
     const navn = b.navn !== undefined ? tekst(b.navn, 100) : gammel?.navn;
@@ -745,6 +753,8 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     if (erLaerer(meg)) return harKlasse(meg, rv.gruppe_id);
     return meg.klasse_id === rv.gruppe_id && (!!rv.hele_gruppa || erMed(rv.id, meg.id));
   }
+  // lese: de som kan jobbe i den, og elever i andre grupper når vurderingen er for hele gruppa
+  const lesRisiko = (meg, rv) => serRisiko(meg, rv) || (!!rv && !erLaerer(meg) && !!rv.hele_gruppa && lesGruppe(meg, rv.gruppe_id));
   const hentRisiko = (meg, id) => { const rv = db.prepare('SELECT * FROM risiko WHERE id = ?').get(id); if (!serRisiko(meg, rv)) feil(404, 'Fant ikke risikovurderingen. Bare de som er med på den, kan åpne den.'); return rv; };
   const medListe = (rid) => db.prepare("SELECT b.id, b.navn FROM risiko_med m JOIN brukere b ON b.id = m.elev_id WHERE m.risiko_id = ? ORDER BY CASE WHEN b.navn GLOB '[0-9]*' THEN 0 ELSE 1 END, CAST(b.navn AS INTEGER), b.navn COLLATE NOCASE").all(rid);
   const risikoUt = (rv, meg) => {
@@ -752,7 +762,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     return { id: rv.id, gruppeId: rv.gruppe_id, eierId: rv.eier_id || '', eierNavn: rv.eier_id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(rv.eier_id)?.navn || '') : '',
       prosjektId: rv.prosjekt_id || '', tittel: rv.tittel, dato: rv.dato, sone: rv.sone, rader: JSON.parse(rv.rader), status: rv.status, kommentar: rv.kommentar,
       vurdertAv: rv.vurdert_av ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(rv.vurdert_av)?.navn || '') : '', vurdertTid: rv.vurdert_tid, levert: rv.levert,
-      endret: rv.endret, med, heleGruppa: !!rv.hele_gruppa, kanEndre: kanEndreRisiko(meg, rv) };
+      endret: rv.endret, med, heleGruppa: !!rv.hele_gruppa, kunLese: !serRisiko(meg, rv), kanEndre: serRisiko(meg, rv) && kanEndreRisiko(meg, rv) };
   };
   // elever kan endre så lenge den ikke er levert eller godkjent; lærere kan alltid
   const kanEndreRisiko = (meg, rv) => erLaerer(meg) || ['Utkast', 'Må forbedres'].includes(rv.status);
@@ -803,16 +813,16 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
 
   rute('GET', '/api/risiko', ({ meg, url }) => {
     const gruppe = url.searchParams.get('gruppe');
-    let liste = db.prepare('SELECT * FROM risiko ORDER BY dato DESC, opprettet DESC').all().filter(rv => serRisiko(meg, rv));
+    let liste = db.prepare('SELECT * FROM risiko ORDER BY dato DESC, opprettet DESC').all().filter(rv => lesRisiko(meg, rv));
     if (gruppe && erLaerer(meg)) liste = liste.filter(rv => rv.gruppe_id === gruppe);
-    const prosjekter = db.prepare('SELECT id, navn, gruppe_id FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(p.id)));
+    const prosjekter = db.prepare('SELECT id, navn, gruppe_id FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(p.id)) || lesGruppe(meg, p.gruppe_id));
     const ider = prosjekter.map(p => p.id);
     const oppgaver = ider.length ? db.prepare(`SELECT id, prosjekt_id, tittel, ansvarlig, start, frist FROM oppgaver WHERE prosjekt_id IN (${ider.map(() => '?').join(',')})`).all(...ider) : [];
     const grupper = [...new Set([...liste.map(rv => rv.gruppe_id), ...(erLaerer(meg) ? [] : [meg.klasse_id].filter(Boolean))])];
     const personer = Object.fromEntries(grupper.map(g => [g, personerFor(g)]));
     const mineGrupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id)) : [];
     return { vurderinger: liste.map(rv => risikoUt(rv, meg)), prosjekter: prosjekter.map(p => ({ id: p.id, navn: p.navn, gruppeId: p.gruppe_id })),
-      oppgaver: oppgaver.map(o => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist })), personer, mineGrupper };
+      oppgaver: oppgaver.map(o => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist })), personer, mineGrupper, ...gruppeValg(meg) };
   });
   rute('POST', '/api/risiko', async ({ req, meg }) => {
     const b = await lesJson(req);
@@ -898,14 +908,15 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   const A_STATUS = ['Åpen', 'Under arbeid', 'Lukket'];
   const serAvvik = (meg, a) => a && (erLaerer(meg) ? harKlasse(meg, a.gruppe_id) : meg.klasse_id === a.gruppe_id);
   const hentAvvik = (meg, id) => { const a = db.prepare('SELECT * FROM avvik WHERE id = ?').get(id); if (!serAvvik(meg, a)) feil(404, 'Fant ikke avviket.'); return a; };
-  const kanRegistrering = (meg, a) => erLaerer(meg) || (a.meldt_av === meg.id && a.status === 'Åpen');
-  const kanFolgeOpp = (meg, a) => erLaerer(meg) || (!!a.ansvarlig && a.ansvarlig === meg.id);
+  const kanLeseAvvik = (meg, a) => serAvvik(meg, a) || (!!a && lesGruppe(meg, a.gruppe_id));
+  const kanRegistrering = (meg, a) => serAvvik(meg, a) && (erLaerer(meg) || (a.meldt_av === meg.id && a.status === 'Åpen'));
+  const kanFolgeOpp = (meg, a) => serAvvik(meg, a) && (erLaerer(meg) || (!!a.ansvarlig && a.ansvarlig === meg.id));
   const navnPaa = (id) => id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(id)?.navn || '') : '';
   const avvikUt = (a, meg) => ({ id: a.id, gruppeId: a.gruppe_id, kode: a.kode, tittel: a.tittel, type: a.type, sted: a.sted, alvor: a.alvor, dato: a.dato, tid: a.tid,
     meldtAv: a.meldt_av || '', meldtAvNavn: navnPaa(a.meldt_av), beskrivelse: a.beskrivelse, merkelapper: JSON.parse(a.merkelapper), forslag: a.forslag,
     ansvarlig: a.ansvarlig || '', frist: a.frist, status: a.status, utfort: a.utfort, lukket: a.lukket, endret: a.endret, kontrollId: a.kontroll_id || '',
     bilder: db.prepare('SELECT fil, navn FROM avvik_bilder WHERE avvik_id = ? ORDER BY opprettet').all(a.id),
-    kanRegistrering: kanRegistrering(meg, a), kanFolgeOpp: kanFolgeOpp(meg, a), kanSlette: erLaerer(meg) || (a.meldt_av === meg.id && a.status === 'Åpen') });
+    kunLese: !serAvvik(meg, a), kanRegistrering: kanRegistrering(meg, a), kanFolgeOpp: kanFolgeOpp(meg, a), kanSlette: !!serAvvik(meg, a) && (erLaerer(meg) || (a.meldt_av === meg.id && a.status === 'Åpen')) });
   function nesteAvvikKode(dato) {
     const aar = (dato || A.naa()).slice(0, 4);
     const max = db.prepare('SELECT kode FROM avvik WHERE kode LIKE ?').all(`AV-${aar}-%`).reduce((m, x) => Math.max(m, +x.kode.split('-')[2] || 0), 0);
@@ -916,11 +927,11 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     for (const b of db.prepare('SELECT fil FROM avvik_bilder WHERE avvik_id = ?').all(avvikId)) fs.rm(path.join(mediaMappe, path.basename(b.fil)), { force: true }, () => {});
   }
   rute('GET', '/api/avvik', ({ meg }) => {
-    const liste = db.prepare('SELECT * FROM avvik ORDER BY dato DESC, opprettet DESC').all().filter(a => serAvvik(meg, a));
+    const liste = db.prepare('SELECT * FROM avvik ORDER BY dato DESC, opprettet DESC').all().filter(a => kanLeseAvvik(meg, a));
     const mineGrupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id))
       : (meg.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').all(meg.klasse_id) : []);
     const personer = Object.fromEntries([...new Set([...mineGrupper.map(g => g.id), ...liste.map(a => a.gruppe_id)])].map(g => [g, personerFor(g)]));
-    return { avvik: liste.map(a => avvikUt(a, meg)), mineGrupper, personer,
+    return { avvik: liste.map(a => avvikUt(a, meg)), mineGrupper, personer, ...gruppeValg(meg),
       steder: [...new Set(liste.map(a => a.sted).filter(Boolean))].sort(), merkelapper: [...new Set(liste.flatMap(a => JSON.parse(a.merkelapper)))].sort() };
   });
   function lesAvvik(b, a, gruppe) {
@@ -1009,7 +1020,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   });
   rute('GET', '/api/avvik-bilde/:fil', ({ meg, p, req, res }) => {
     const b = db.prepare('SELECT * FROM avvik_bilder WHERE fil = ?').get(p.fil) || feil(404, 'Fant ikke bildet.');
-    hentAvvik(meg, b.avvik_id);
+    if (!kanLeseAvvik(meg, db.prepare('SELECT * FROM avvik WHERE id = ?').get(b.avvik_id))) feil(404, 'Fant ikke bildet.');
     sendFil(req, res, path.join(mediaMappe, path.basename(b.fil)), b.mime, b.bytes);
     return null;
   });
@@ -1025,11 +1036,10 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     kanSlette: erLaerer(meg) });
   const navnPaaBruker = (id) => id ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(id)?.navn || '') : '';
   rute('GET', '/api/hms', ({ meg }) => {
-    const grupper = erLaerer(meg) ? db.prepare("SELECT id, navn FROM klasser WHERE type = 'gruppe' ORDER BY navn COLLATE NOCASE").all().filter(k => harKlasse(meg, k.id))
-      : (meg.klasse_id ? db.prepare('SELECT id, navn FROM klasser WHERE id = ?').all(meg.klasse_id) : []);
+    const grupper = valgGrupper(meg);   // elever leser alle gruppene, men gjør kontroller bare i sin egen
     const G = grupper.map(g => g.id);
     const iG = G.length ? `gruppe_id IN (${G.map(() => '?').join(',')})` : '0';
-    return { grupper, kanEndreListe: erLaerer(meg),
+    return { grupper, kanEndreListe: erLaerer(meg), minGruppe: gruppeValg(meg).minGruppe,
       punkter: db.prepare(`SELECT id, gruppe_id AS gruppeId, tekst, rekkefolge FROM hms_punkter WHERE ${iG} ORDER BY rekkefolge, opprettet`).all(...G),
       kontroller: db.prepare(`SELECT * FROM hms_kontroller WHERE ${iG} ORDER BY dato DESC, opprettet DESC`).all(...G).map(k => kontrollUt(k, meg)),
       steder: [...new Set(db.prepare(`SELECT sted FROM hms_kontroller WHERE ${iG} AND sted != ''`).all(...G).map(x => x.sted))].sort(),

@@ -9,7 +9,7 @@ const A_STATUS_KL = { 'Åpen': 'hoy', 'Under arbeid': 'pa', 'Lukket': 'ok' };
 const A_ALVOR = ['Lav', 'Middels', 'Høy'];
 const A_ALVOR_KL = { 'Lav': 'gul', 'Middels': 'pa', 'Høy': 'hoy' };
 let AV = { avvik: [], mineGrupper: [], personer: {}, steder: [], merkelapper: [] };
-let avFilter = 'apne', avGruppe = '', avValgt = new Set();
+let avFilter = 'apne', avValgt = new Set();
 const avBildeUrl = (fil) => '/api/avvik-bilde/' + encodeURIComponent(fil);
 const avPersonNavn = (gruppe, id) => (AV.personer[gruppe] || []).find(p => p.id === id)?.navn || '';
 
@@ -35,26 +35,27 @@ function avSmultring(deler, senter, under, tomTekst = 'Ingen avvik ennå.') {
 async function visAvvik() {
   if (!await avHent()) return;
   const erL = erLaerer();
-  if (avGruppe && !AV.mineGrupper.some(g => g.id === avGruppe)) avGruppe = '';
-  const alle = AV.avvik.filter(a => !avGruppe || a.gruppeId === avGruppe);
+  const VG = AV.valgGrupper || [], MG = AV.minGruppe || '';
+  const fG = plgFilter(VG, MG);
+  const alle = AV.avvik.filter(a => fG(a.gruppeId));
   const filtre = { apne: a => a.status !== 'Lukket', lukket: a => a.status === 'Lukket', alle: () => true };
   const liste = alle.filter(filtre[avFilter]).sort((a, b) => (b.dato + b.tid).localeCompare(a.dato + a.tid));
   const tell = s => alle.filter(a => a.status === s).length;
   avValgt = new Set([...avValgt].filter(id => liste.some(a => a.id === id)));
-  const flereGrupper = erL && AV.mineGrupper.length > 1;
-  const gruppeVelger = flereGrupper ? `<select id="av-gruppe" class="klassevelger" title="Velg gruppe"><option value="">Alle grupper</option>${AV.mineGrupper.map(g => `<option value="${g.id}" ${g.id === avGruppe ? 'selected' : ''}>${esc(g.navn)}</option>`).join('')}</select>` : '';
+  const visGruppe = !plgHent(VG, MG) && VG.length > 1;
+  const gruppeVelger = plgVelger(VG, MG);
   const filterNavn = { apne: 'Åpne og under arbeid', lukket: 'Lukket', alle: 'Alle' };
-  $('#innhold').innerHTML = sidehode('Avvik', `${tell('Åpen')} åpne · ${tell('Under arbeid')} under arbeid · ${tell('Lukket')} lukket${!erL && AV.mineGrupper[0] ? ' · ' + esc(AV.mineGrupper[0].navn) : ''}`,
+  $('#innhold').innerHTML = sidehode('Avvik', `${tell('Åpen')} åpne · ${tell('Under arbeid')} under arbeid · ${tell('Lukket')} lukket`,
     `${gruppeVelger}<button class="btn sek" id="av-skriv-liste" ${liste.length ? '' : 'disabled'}>Skriv ut lista</button>
      <button class="btn sek" id="av-skriv" ${avValgt.size ? '' : 'disabled'} title="Hvert avvik på egen side">Skriv ut valgte (${avValgt.size})</button>
-     <button class="btn" id="av-nytt">+ Meld avvik</button>`) +
+     <button class="btn" id="av-nytt">+ Meld avvik</button>`) + plgBanner(VG, MG) +
     `<div class="grid">${kort('Avviksmeldinger', `
       <div class="verktoylinje"><select id="av-filter" style="min-width:0;width:auto">${Object.entries(filterNavn).map(([k, n]) => `<option value="${k}" ${avFilter === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
         <span class="smaa">Hele gruppa ser avvikene. Lærerne og den ansvarlige følger dem opp.</span></div>
       ${liste.length ? `<div class="w-tabell"><table><thead><tr><th style="width:36px"><input type="checkbox" id="av-alle" title="Velg alle" ${avValgt.size && avValgt.size === liste.length ? 'checked' : ''}></th><th>ID</th><th>Inntraff</th><th>Sted</th><th>Avvik</th><th>Alvor</th><th>Ansvarlig</th><th>Frist</th><th>Status</th></tr></thead><tbody>
         ${liste.map(a => `<tr class="klikk" data-a="${a.id}" style="cursor:pointer"><td><input type="checkbox" data-velg="${a.id}" ${avValgt.has(a.id) ? 'checked' : ''}></td>
           <td class="smaa" style="white-space:nowrap">${esc(a.kode)}</td><td style="white-space:nowrap">${visDato(a.dato)}${a.tid ? ` <span class="smaa">${esc(a.tid)}</span>` : ''}</td><td style="white-space:nowrap">${esc(a.sted || '–')}</td>
-          <td><b>${esc(a.tittel)}</b>${a.bilder.length ? ` <span class="smaa" title="Vedlegg">📎${a.bilder.length}</span>` : ''}<div class="smaa">${esc(a.type)} · meldt av ${esc(a.meldtAvNavn || '–')}${flereGrupper && !avGruppe ? ' · ' + esc(AV.mineGrupper.find(g => g.id === a.gruppeId)?.navn || '') : ''}</div>
+          <td><b>${esc(a.tittel)}</b>${a.kunLese ? '<span class="laast-ikon" title="Andre gruppers avvik: bare lese">🔒</span>' : ''}${a.bilder.length ? ` <span class="smaa" title="Vedlegg">📎${a.bilder.length}</span>` : ''}<div class="smaa">${esc(a.type)} · meldt av ${esc(a.meldtAvNavn || '–')}${visGruppe ? ' · ' + esc(VG.find(g => g.id === a.gruppeId)?.navn || '') : ''}</div>
             ${a.merkelapper.length ? `<div class="w-chips" style="margin-top:4px">${a.merkelapper.map(t => `<span class="status st-ny">${esc(t)}</span>`).join('')}</div>` : ''}</td>
           <td>${st(a.alvor, A_ALVOR_KL[a.alvor])}</td><td>${esc(avPersonNavn(a.gruppeId, a.ansvarlig) || '–')}</td>
           <td>${a.frist ? (a.status !== 'Lukket' && dagerTil(a.frist) < 0 ? `${visDato(a.frist)} ${st('over frist', 'hoy')}` : visDato(a.frist)) : '–'}</td>
@@ -63,7 +64,7 @@ async function visAvvik() {
       ${kort('Fordeling', avSmultring(A_STATUS.map((s, i) => ({ n: s, v: tell(s), f: ['#ff3d7f', '#ff8a3d', '#3ee08f'][i] })), alle.length, 'avvik totalt'), 's3 rosa')}
     </div>`;
   $('#av-nytt').onclick = () => redigerAvvik(null);
-  const gv = $('#av-gruppe'); if (gv) gv.onchange = () => { avGruppe = gv.value; visAvvik(); };
+  plgKobl(visAvvik); plgKoblBanner(visAvvik, MG);
   $('#av-filter').onchange = e => { avFilter = e.target.value; visAvvik(); };
   $$('tr[data-a]').forEach(tr => tr.onclick = () => redigerAvvik(AV.avvik.find(a => a.id === tr.dataset.a)));
   $$('[data-velg]').forEach(c => { c.onclick = e => e.stopPropagation(); c.onchange = () => { c.checked ? avValgt.add(c.dataset.velg) : avValgt.delete(c.dataset.velg); visAvvik(); }; });
@@ -84,7 +85,7 @@ async function redigerAvvik(a, forslag = {}) {
   const ny = !a, erL = erLaerer();
   if (ny && !AV.mineGrupper.length) { toast(erL ? 'Du har ikke tilgang til noen grupper.' : 'Du er ikke med i noen gruppe ennå.', true); return; }
   const v = ny ? { tittel: '', type: 'HMS-avvik', sted: '', alvor: 'Middels', dato: idag(), tid: new Date().toTimeString().slice(0, 5), beskrivelse: '', merkelapper: [], forslag: '',
-      ansvarlig: '', frist: '', status: 'Åpen', utfort: '', bilder: [], gruppeId: avGruppe || AV.mineGrupper[0].id, meldtAvNavn: meg.navn, kanRegistrering: true, kanFolgeOpp: erL, kanSlette: false, ...forslag }
+      ansvarlig: '', frist: '', status: 'Åpen', utfort: '', bilder: [], gruppeId: (AV.mineGrupper.find(g => g.id === plgValg) || AV.mineGrupper[0]).id, meldtAvNavn: meg.navn, kanRegistrering: true, kanFolgeOpp: erL, kanSlette: false, ...forslag }
     : JSON.parse(JSON.stringify(a));
   const reg = v.kanRegistrering, opp = v.kanFolgeOpp;
   const nyeFiler = [];        // bilder til et nytt avvik lastes opp når det er meldt
@@ -92,7 +93,7 @@ async function redigerAvvik(a, forslag = {}) {
   const tekst = (n, ett = false) => ett ? `<input name="${n}" value="${esc(v[n])}" maxlength="200" ${dR}>` : `<textarea name="${n}" ${dR}>${esc(v[n])}</textarea>`;
   const personValgA = (gruppe) => [['', '– Ingen –'], ...(AV.personer[gruppe] || []).map(p => [p.id, p.navn + (p.rolle === 'elev' ? '' : ' (lærer)')])];
   const ansvValg = (gruppe, valgt) => personValgA(gruppe).map(([id, n]) => `<option value="${id}" ${id === valgt ? 'selected' : ''}>${esc(n)}</option>`).join('');
-  const laast = !reg && !ny ? `<div class="av-info" style="border-color:var(--orange)">${opp ? 'Du kan følge opp avviket under «Oppfølging».' : 'Avviket er meldt og følges opp av læreren og den ansvarlige. Du kan lese det.'}</div>` : '';
+  const laast = !reg && !ny ? `<div class="av-info" style="border-color:var(--orange)">${v.kunLese ? '🔒 Avviket hører til en annen gruppe. Du kan lese det, men ikke endre.' : opp ? 'Du kan følge opp avviket under «Oppfølging».' : 'Avviket er meldt og følges opp av læreren og den ansvarlige. Du kan lese det.'}</div>` : '';
 
   const m = modal(`<div class="av-hode"><h2>${ny ? 'Meld nytt avvik' : 'Avvik'}</h2><span class="smaa">${ny ? 'ID settes når avviket er meldt' : 'ID: ' + esc(v.kode)}</span></div>
     ${ny ? '<div class="av-info">Avviket blir synlig for hele gruppa og lærerne. Fyll inn så mye du vet, resten kan fylles inn senere.</div>' : laast}

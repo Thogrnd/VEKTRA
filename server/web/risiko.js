@@ -12,7 +12,7 @@ const SONER = [
 const R_STATUS_KL = { 'Utkast': 'ny', 'Levert': 'pa', 'Godkjent': 'ok', 'Må forbedres': 'hoy' };
 const HR_FORSLAG = ['Verneutstyr', 'Opplæring først', 'Rekkverk', 'Løft to og to', 'God ventilasjon', 'Sperr av området'];
 let RI = { vurderinger: [], prosjekter: [], oppgaver: [], personer: {}, mineGrupper: [] };
-let hrApne = null, hrFane = 'vurderinger', hrSone = '', hrValgt = new Set(), hrMatriseEtter = false, hrGruppe = '';
+let hrApne = null, hrFane = 'vurderinger', hrSone = '', hrValgt = new Set(), hrMatriseEtter = false;
 
 const soneNavn = id => (SONER.find(s => s.id === id) || {}).navn || '–';
 const rVerdi = r => (+r.s || 0) * (+r.k || 0);
@@ -91,18 +91,19 @@ async function visRisiko() {
   if (v) return hrEditor(v);
   hrApne = null;
   const erL = erLaerer();
-  if (erL && hrGruppe && !RI.mineGrupper.some(g => g.id === hrGruppe)) hrGruppe = '';
-  const alle = RI.vurderinger.filter(v => !hrGruppe || v.gruppeId === hrGruppe);
+  const VG = RI.valgGrupper || [], MG = RI.minGruppe || '';
+  const f = plgFilter(VG, MG), visGruppe = !plgHent(VG, MG) && VG.length > 1;
+  const alle = RI.vurderinger.filter(v => f(v.gruppeId));
   hrValgt = new Set([...hrValgt].filter(id => alle.some(v => v.id === id)));
   const rader = alle.flatMap(v => v.rader.map(r => ({ r, v, sone: hrRadSone(r, v) })));
   const perSone = SONER.map(s => {
     const her = rader.filter(x => x.sone === s.id);
     return { s, antall: her.length, hoy: her.filter(x => rVerdi(x.r) >= 10).length, apne: her.filter(x => x.r.tiltak.trim() && !x.r.utfort).length };
   });
-  const gruppeVelger = erL && RI.mineGrupper.length > 1 ? `<select id="hr-gruppe" class="klassevelger" title="Velg gruppe"><option value="">Alle grupper</option>${RI.mineGrupper.map(g => `<option value="${g.id}" ${g.id === hrGruppe ? 'selected' : ''}>${esc(g.navn)}</option>`).join('')}</select>` : '';
+  const gruppeVelger = plgVelger(VG, MG);
   $('#innhold').innerHTML = sidehode('Risikovurderinger', erL ? 'Alle risikovurderinger i gruppene dine, delt inn i faresoner. Åpne en levert vurdering for å godkjenne den eller be om forbedring.'
-    : 'Vurder farene før dere starter et arbeid. Du ser vurderingene du er med på. Når den er ferdig, trykker dere «Lever».',
-    `${gruppeVelger}<button class="btn sek" id="hr-skriv" ${hrValgt.size ? '' : 'disabled'}>Skriv ut valgte (${hrValgt.size})</button><button class="btn" id="hr-ny">+ Ny risikovurdering</button>`) +
+    : 'Vurder farene før dere starter et arbeid. Du ser vurderingene du er med på og dem som er for hele gruppa. Når den er ferdig, trykker dere «Lever».',
+    `${gruppeVelger}<button class="btn sek" id="hr-skriv" ${hrValgt.size ? '' : 'disabled'}>Skriv ut valgte (${hrValgt.size})</button><button class="btn" id="hr-ny">+ Ny risikovurdering</button>`) + plgBanner(VG, MG) +
     `<div class="grid">
       ${perSone.map(p => `<div class="kort s3 hr-sonekort" data-sone="${p.s.id}" style="--kc:${p.s.farge};cursor:pointer">
         <div class="kh"><h3 style="color:${p.s.farge}">${p.s.navn}</h3></div>
@@ -122,7 +123,7 @@ async function visRisiko() {
       </div>
     </div>`;
   $('#hr-ny').onclick = hrNy;
-  const gv = $('#hr-gruppe'); if (gv) gv.onchange = () => { hrGruppe = gv.value; visRisiko(); };
+  plgKobl(visRisiko); plgKoblBanner(visRisiko, MG);
   $('#hr-skriv').onclick = () => hrSkrivUt(alle.filter(v => hrValgt.has(v.id)));
   $$('[data-hrfane]').forEach(b => b.onclick = () => { hrFane = b.dataset.hrfane; visRisiko(); });
   $$('.hr-sonekort').forEach(k => k.onclick = () => { hrFane = 'risikoer'; hrSone = k.dataset.sone; visRisiko(); });
@@ -133,7 +134,7 @@ async function visRisiko() {
       <th>Arbeidsoppdrag</th><th>Prosjekt</th><th>Faresoner</th><th>Dato</th><th>Farer</th><th>Høyeste risiko før → etter</th><th>Status</th></tr></thead><tbody>
       ${alle.map(v => { const m = hrMaks(v); const soner = [...new Set(v.rader.map(r => hrRadSone(r, v)))];
         return `<tr class="klikk" data-v="${v.id}" style="cursor:pointer"><td><input type="checkbox" data-velg="${v.id}" ${hrValgt.has(v.id) ? 'checked' : ''}></td>
-          <td><b>${esc(v.tittel || 'Uten tittel')}</b><div class="smaa">${v.heleGruppa ? 'Hele gruppa' : esc(v.med.map(x => x.navn).join(', ') || v.eierNavn || '–')}${erL && RI.mineGrupper.length > 1 ? ' · ' + esc(RI.mineGrupper.find(g => g.id === v.gruppeId)?.navn || '') : ''}</div></td>
+          <td><b>${esc(v.tittel || 'Uten tittel')}</b>${v.kunLese ? '<span class="laast-ikon" title="Andre gruppers vurdering: bare lese">🔒</span>' : ''}<div class="smaa">${v.heleGruppa ? 'Hele gruppa' : esc(v.med.map(x => x.navn).join(', ') || v.eierNavn || '–')}${visGruppe ? ' · ' + esc(VG.find(g => g.id === v.gruppeId)?.navn || '') : ''}</div></td>
           <td>${esc(riProsjekt(v.prosjektId)?.navn || '–')}</td>
           <td>${soner.map(s => `<span class="hr-sonemerke" style="--kc:${(SONER.find(x => x.id === s) || {}).farge}">${soneNavn(s)}</span>`).join(' ')}</td>
           <td>${visDato(v.dato)}</td><td>${v.rader.length}</td>
@@ -174,8 +175,9 @@ async function hrNy() {
   let gruppeId = '';
   if (erLaerer()) {
     if (!RI.mineGrupper.length) { toast('Du har ikke tilgang til noen grupper.', true); return; }
-    gruppeId = hrGruppe || RI.mineGrupper[0].id;
-    if (!hrGruppe && RI.mineGrupper.length > 1) {
+    const valgt = RI.mineGrupper.some(g => g.id === plgValg) ? plgValg : '';
+    gruppeId = valgt || RI.mineGrupper[0].id;
+    if (!valgt && RI.mineGrupper.length > 1) {
       gruppeId = await new Promise(res => {
         const m = modal(`<h2>Ny risikovurdering</h2><p>Hvilken gruppe er den for? Alle elevene i gruppa ser den og kan fylle den ut.</p>
           <label class="felt"><span>Gruppe</span><select id="hr-ng">${RI.mineGrupper.map(g => `<option value="${g.id}">${esc(g.navn)}</option>`).join('')}</select></label>
@@ -255,9 +257,9 @@ function hrEditor(v) {
   const statusTekst = v.status === 'Levert' ? 'Levert til læreren. Den er låst til læreren har vurdert den.'
     : v.status === 'Godkjent' ? `Godkjent${v.vurdertAv ? ' av ' + esc(v.vurdertAv) : ''}${v.vurdertTid ? ' ' + visDato(v.vurdertTid) : ''}.`
     : v.status === 'Må forbedres' ? 'Læreren ber dere forbedre vurderingen. Rett den og lever på nytt.' : 'Endringer lagres automatisk.';
-  $('#innhold').innerHTML = sidehode(v.tittel || 'Ny risikovurdering', `${st(v.status, R_STATUS_KL[v.status] || 'ny')} ${statusTekst} <span class="smaa" id="hr-lagret"></span>`,
+  $('#innhold').innerHTML = sidehode(v.tittel || 'Ny risikovurdering', `${st(v.status, R_STATUS_KL[v.status] || 'ny')} ${v.kunLese ? '🔒 Andre gruppers vurdering: du kan lese, men ikke endre.' : statusTekst} <span class="smaa" id="hr-lagret"></span>`,
     `<button class="btn sek" id="hr-tilbake">← Alle vurderinger</button><button class="btn sek" id="hr-skriv-en">Skriv ut</button>
-     ${['Utkast', 'Må forbedres'].includes(v.status) ? `<button class="btn" id="hr-lever-knapp" ${mangler.length ? 'title="Fyll ut det som mangler først"' : ''}>Lever til lærer</button>` : ''}
+     ${!v.kunLese && ['Utkast', 'Må forbedres'].includes(v.status) ? `<button class="btn" id="hr-lever-knapp" ${mangler.length ? 'title="Fyll ut det som mangler først"' : ''}>Lever til lærer</button>` : ''}
      ${erL || (v.eierId === meg.id && v.status === 'Utkast') ? '<button class="btn fare" id="hr-slett">Slett</button>' : ''}`) +
     `<div class="hr-oppsett">
       <nav class="hr-steg" aria-label="Steg i risikovurderingen">

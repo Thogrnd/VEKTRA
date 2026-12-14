@@ -10,18 +10,25 @@ async function hmHent() { const r = await prov(() => hent('/hms')); if (r) HM = 
 async function visHms() {
   if (!await hmHent()) return;
   const erL = HM.kanEndreListe;
-  if (!HM.grupper.some(g => g.id === hmGruppe)) hmGruppe = HM.grupper[0]?.id || '';
-  if (!hmGruppe) {
+  const VG = HM.grupper, MG = HM.minGruppe || '';
+  if (!VG.length) {
     $('#innhold').innerHTML = sidehode('HMS-sjekkliste', '') + `<div class="grid">${kort('HMS-sjekkliste', `<div class="tom">${erL ? 'Du har ikke tilgang til noen grupper ennå.' : 'Du er ikke med i noen gruppe ennå. Spør læreren.'}</div>`)}</div>`;
     return;
   }
-  const gNavn = HM.grupper.find(g => g.id === hmGruppe)?.navn || '';
+  // valgt = gruppa øverst ('' = alle). hmGruppe = gruppa man gjør kontroller i: den valgte hvis man kan jobbe der,
+  // ellers elevens egen gruppe (eller lærerens eneste) når «Alle grupper» er valgt
+  const valgt = plgHent(VG, MG);
+  const gNavnFor = id => VG.find(g => g.id === id)?.navn || '';
+  hmGruppe = valgt ? ((erL || valgt === MG) ? valgt : '') : (erL ? (VG.length === 1 ? VG[0].id : '') : MG);
+  const gNavn = hmGruppe ? gNavnFor(hmGruppe) : '';
   const punkter = HM.punkter.filter(p => p.gruppeId === hmGruppe);
-  const kontroller = HM.kontroller.filter(k => k.gruppeId === hmGruppe);
-  const velger = erL && HM.grupper.length > 1 ? `<select id="hm-gruppe" class="klassevelger" title="Velg gruppe">${HM.grupper.map(g => `<option value="${g.id}" ${g.id === hmGruppe ? 'selected' : ''}>${esc(g.navn)}</option>`).join('')}</select>` : '';
+  const kontroller = HM.kontroller.filter(k => !valgt || k.gruppeId === valgt);
+  const visGruppe = !valgt && VG.length > 1;
+  const velger = plgVelger(VG, MG);
   const sisteOk = kontroller[0] ? `Siste kontroll ${visDato(kontroller[0].dato)}: ${kontroller[0].ok} av ${kontroller[0].totalt} i orden` : 'Ingen kontroller ennå';
 
-  const nyKontroll = punkter.length ? `
+  const nyKontroll = !hmGruppe ? `<div class="tom">${valgt ? '🔒 Du kan bare gjøre kontroller i din egen gruppe.' : 'Velg en gruppe øverst for å gjøre en kontroll eller endre sjekklista.'}</div>`
+    : punkter.length ? `
     <div class="w-skjema" style="display:grid;grid-template-columns:160px 1fr;gap:10px;margin-bottom:12px">
       <label class="felt"><span>Dato</span><input type="date" id="hm-dato" value="${idag()}"></label>
       <label class="felt"><span>Sted</span><input type="text" id="hm-sted" list="hm-steder" placeholder="F.eks. Verkstedet, byggeplassen" maxlength="100"><datalist id="hm-steder">${HM.steder.map(s => `<option value="${esc(s)}">`).join('')}</datalist></label>
@@ -39,7 +46,7 @@ async function visHms() {
     : `<div class="tom">Sjekklista for ${esc(gNavn)} er tom.${erL ? ' Legg inn punkter til høyre, eller bruk standardlista.' : ' Læreren må legge inn punkter først.'}</div>`;
 
   const andreGrupper = HM.grupper.filter(g => g.id !== hmGruppe && HM.punkter.some(p => p.gruppeId === g.id));
-  const listeKort = erL ? kort('Punkter i sjekklista', `
+  const listeKort = erL && hmGruppe ? kort('Punkter i sjekklista', `
     <div class="smaa" style="margin-bottom:8px">Gjelder bare ${esc(gNavn)}. Elevene ser punktene når de gjør en kontroll.</div>
     ${punkter.length ? `<div style="display:flex;flex-direction:column;gap:6px">${punkter.map((p, i) => `
       <div style="display:flex;gap:6px;align-items:center"><input type="text" value="${esc(p.tekst)}" data-endre="${p.id}" maxlength="200" style="flex:1">
@@ -50,8 +57,8 @@ async function visHms() {
          ${andreGrupper.length ? `<select id="hm-kopier" style="width:auto;min-width:0"><option value="">Kopier fra gruppe …</option>${andreGrupper.map(g => `<option value="${g.id}">${esc(g.navn)}</option>`).join('')}</select>` : ''}</div>`}
     <div style="display:flex;gap:8px;margin-top:10px"><input type="text" id="hm-nytt" placeholder="Nytt punkt" maxlength="200" style="flex:1"><button class="btn" id="hm-legg">Legg til</button></div>`, 's5') : '';
 
-  const tidligere = kort('Tidligere kontroller', kontroller.length ? `<div class="w-tabell"><table><thead><tr><th>Dato</th><th>Sted</th><th>Resultat</th><th>Mangler</th><th>Utført av</th>${erL ? '<th></th>' : ''}</tr></thead><tbody>
-      ${kontroller.map(k => `<tr><td style="white-space:nowrap">${visDato(k.dato)}</td><td>${esc(k.sted || '–')}</td>
+  const tidligere = kort('Tidligere kontroller', kontroller.length ? `<div class="w-tabell"><table><thead><tr><th>Dato</th>${visGruppe ? '<th>Gruppe</th>' : ''}<th>Sted</th><th>Resultat</th><th>Mangler</th><th>Utført av</th>${erL ? '<th></th>' : ''}</tr></thead><tbody>
+      ${kontroller.map(k => `<tr><td style="white-space:nowrap">${visDato(k.dato)}</td>${visGruppe ? `<td>${esc(gNavnFor(k.gruppeId))}</td>` : ''}<td>${esc(k.sted || '–')}</td>
         <td style="white-space:nowrap">${st(`${k.ok} / ${k.totalt}`, k.ok === k.totalt ? 'ok' : k.ok >= k.totalt / 2 ? 'pa' : 'hoy')}</td>
         <td>${k.mangler.length ? k.mangler.map(m => `<div>• ${esc(m)}</div>`).join('') : '<span class="smaa">Ingen</span>'}
           ${k.kommentar ? `<div class="smaa" style="margin-top:4px">${esc(k.kommentar)}</div>` : ''}
@@ -59,15 +66,15 @@ async function visHms() {
         <td>${esc(k.avNavn || '–')}</td>${erL ? `<td><button class="btn sek liten" data-slettk="${k.id}" title="Slett kontrollen">Slett</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`
     : '<div class="tom">Ingen kontroller ennå.</div>', 's12');
 
-  $('#innhold').innerHTML = sidehode('HMS-sjekkliste', `${esc(gNavn)} · ${sisteOk}`,
+  $('#innhold').innerHTML = sidehode('HMS-sjekkliste', `${esc(valgt ? gNavnFor(valgt) : 'Alle grupper')} · ${sisteOk}`,
     `${velger}<button class="btn sek" id="hm-skriv-tom" ${punkter.length ? '' : 'disabled'} title="Tom sjekkliste til å fylle ut på papir">Skriv ut tom liste</button>
-     <button class="btn sek" id="hm-skriv" ${kontroller.length ? '' : 'disabled'}>Skriv ut kontrollene</button>`) +
-    `<div class="grid">${kort('Ny kontroll', nyKontroll, erL ? 's7' : 's12')}${listeKort}${tidligere}</div>`;
-  koblHms(punkter, kontroller, gNavn);
+     <button class="btn sek" id="hm-skriv" ${kontroller.length ? '' : 'disabled'}>Skriv ut kontrollene</button>`) + plgBanner(VG, MG) +
+    `<div class="grid">${kort('Ny kontroll' + (hmGruppe && hmGruppe !== valgt ? ' · ' + esc(gNavn) : ''), nyKontroll, listeKort ? 's7' : 's12')}${listeKort}${tidligere}</div>`;
+  koblHms(punkter, kontroller, valgt ? gNavnFor(valgt) : 'Alle grupper');
+  plgKobl(visHms); plgKoblBanner(visHms, MG);
 }
 
 function koblHms(punkter, kontroller, gNavn) {
-  const gv = $('#hm-gruppe'); if (gv) gv.onchange = () => { hmGruppe = gv.value; visHms(); };
   const bokser = () => [...document.querySelectorAll('#hm-punkter input[data-p]')];
   const tell = () => { const t = $('#hm-telling'); if (t) t.textContent = `${bokser().filter(b => b.checked).length} av ${punkter.length} i orden`; };
   bokser().forEach(b => b.onchange = tell);

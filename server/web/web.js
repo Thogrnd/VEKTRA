@@ -145,6 +145,29 @@ function toast(t, feil = false) {
 const sidehode = (tittel, tekst = '', verktoy = '') =>
   `<div class="sidehode"><div>${stiTekst() ? `<div class="sti">${esc(stiTekst())} ›</div>` : ''}<h1>${esc(tittel)}</h1>${tekst ? `<p>${tekst}</p>` : ''}</div>${verktoy ? `<div class="verktoy">${verktoy}</div>` : ''}</div>`;
 const kort = (tittel, innhold, kl = 's12') => `<div class="kort ${kl}"><div class="kort-tittel" style="font-weight:700;margin-bottom:12px">${tittel}</div>${innhold}</div>`;
+/* ---------- Prosjektledelse: felles gruppevalg (huskes mellom sidene) ----------
+   grupper = [{id, navn}] man kan velge, minGruppe = elevens egen gruppe ('' for lærere). '' = alle grupper.
+   Elever kan lese alle gruppene, men bare endre i sin egen. */
+let plgValg = null;
+function plgHent(grupper, minGruppe) {
+  if (plgValg === null) { try { plgValg = localStorage.getItem('vektra.plgruppe'); } catch {} if (plgValg === null) plgValg = minGruppe || ''; }
+  if (plgValg && !grupper.some(g => g.id === plgValg)) plgValg = minGruppe || '';
+  return plgValg;
+}
+function plgSett(v) { plgValg = v; try { localStorage.setItem('vektra.plgruppe', v); } catch {} }
+const plgVelger = (grupper, minGruppe) => grupper.length < 2 ? '' :
+  `<select id="plg" class="klassevelger" title="Velg gruppe"><option value="">Alle grupper</option>${grupper.map(g => `<option value="${g.id}" ${g.id === plgHent(grupper, minGruppe) ? 'selected' : ''}>${esc(g.navn)}${g.id === minGruppe ? ' (min gruppe)' : ''}</option>`).join('')}</select>`;
+function plgKobl(tegn) { const s = $('#plg'); if (s) s.onchange = () => { plgSett(s.value); tegn(); }; }
+const plgFilter = (grupper, minGruppe) => { const v = plgHent(grupper, minGruppe); return x => !v || x === v; };
+function plgBanner(grupper, minGruppe) {
+  if (!minGruppe) return '';
+  const v = plgHent(grupper, minGruppe);
+  if (v === minGruppe) return '';
+  return `<div class="plg-banner">🔒 ${v ? `Du ser på ${esc(grupper.find(g => g.id === v)?.navn || 'en annen gruppe')}. Du kan lese, men ikke endre.` : 'Du ser alle gruppene. Du kan bare endre i din egen gruppe. Det som har lås, hører til andre grupper.'}
+    <button type="button" class="lenkeknapp" id="plg-min">Vis min gruppe</button></div>`;
+}
+function plgKoblBanner(tegn, minGruppe) { const b = $('#plg-min'); if (b) b.onclick = () => { plgSett(minGruppe); tegn(); }; }
+
 /* Kjør en handling og vis feilen som melding hvis noe går galt */
 async function prov(fn, feilEl) {
   try { return await fn(); }
