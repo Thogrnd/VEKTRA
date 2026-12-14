@@ -412,7 +412,7 @@ function mediaHtml(l, { lov = false, slett = false } = {}) {
 function loggKort(l, { laerer = false, admin = false } = {}) {
   const status = l.status === 'utkast' ? st('Utkast', 'pa') : l.levert ? (l.tilbakemelding ? st('Tilbakemelding', 'ny') : st('Levert', 'ok')) : st('Ikke levert', 'gul');
   const vurd = l.vurdering ? `<div class="lg-vurdering status st-${LG_VURD_KL[l.vurdering - 1]}" title="${esc(LG_VURDERING[l.vurdering - 1])}"><b style="font-size:18px">${l.vurdering}</b><span class="smaa">/6</span></div>` : '';
-  const refl = [['Bra', l.bra, 'lg-g'], ['Vanskelig', l.vanskelig, 'lg-o'], ['Neste gang', l.neste, 'lg-b']].filter(x => x[1])
+  const refl = [['Bra', l.bra, 'lg-g'], ['Vanskelig', l.vanskelig, 'lg-o'], ['Gjøre annerledes', l.neste, 'lg-b']].filter(x => x[1])
     .map(([t, v, k]) => `<div class="lg-refl"><b class="${k}" style="flex:0 0 90px">${t}</b><div style="flex:1;min-width:0">${esc(v)}</div></div>`).join('');
   return `<div class="lg-kort ${l.status === 'utkast' ? 'utkast' : ''}" data-logg="${l.id}">
     <div class="lg-kortHode"><div><div class="lg-dato">${laerer ? `${esc(l.elevNavn)} · ` : ''}${dagNavn(l.dato)}</div>
@@ -481,7 +481,7 @@ function loggSkjema(logg) {
         <label class="felt"><span>Hva gikk bra?</span><textarea name="bra">${esc(v.bra)}</textarea></label>
         <div class="lg-r2">
           <label class="felt"><span>Hva var vanskelig?</span><textarea name="vanskelig">${esc(v.vanskelig)}</textarea></label>
-          <label class="felt"><span>Hva gjør jeg neste gang?</span><textarea name="neste">${esc(v.neste)}</textarea></label>
+          <label class="felt"><span>Hva vil jeg gjøre annerledes?</span><textarea name="neste">${esc(v.neste)}</textarea></label>
         </div>
         <div class="felt"><span>Hvordan synes du det gikk i dag? (1–6) *</span>
           <div class="lg-seg lg-vurd" id="lg-vurd">${[1, 2, 3, 4, 5, 6].map(n => `<button type="button" data-v="${n}">${n}</button>`).join('')}</div>
