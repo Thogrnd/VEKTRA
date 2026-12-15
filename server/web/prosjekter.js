@@ -21,12 +21,15 @@ async function plHent() {
   PL = r;
   const f = plgFilter(PL.valgGrupper || [], PL.minGruppe || '');
   PL.alleProsjekter = r.prosjekter;
-  PL.prosjekter = r.prosjekter.filter(p => f(p.gruppeId));
+  PL.prosjekter = plSortert(r.prosjekter.filter(p => f(p.gruppeId)));
   const ider = new Set(PL.prosjekter.map(p => p.id));
   PL.oppgaver = r.oppgaver.filter(o => ider.has(o.prosjektId));
   PL.redigerbare = PL.prosjekter.filter(p => p.kanEndre);
   return true;
 }
+// rekkefølge: gruppe for gruppe (når flere vises), så plassen lærerne har gitt (standard: tall stigende, så a–å)
+const plNavnSort = new Intl.Collator('nb', { numeric: true, sensitivity: 'base' });
+const plSortert = (liste) => [...liste].sort((a, b) => (a.gruppeId === b.gruppeId ? 0 : plNavnSort.compare(plGruppeNavn(a.gruppeId), plGruppeNavn(b.gruppeId))) || a.rekkefolge - b.rekkefolge);
 const plKanEndre = (pid) => !!PL.alleProsjekter?.find(p => p.id === pid)?.kanEndre;
 const plLaas = (pid) => plKanEndre(pid) ? '' : '<span class="laast-ikon" title="Andre gruppers prosjekt: bare lese">🔒</span>';
 const plVerktoy = (knapper) => plgVelger(PL.valgGrupper || [], PL.minGruppe || '') + knapper;
@@ -221,7 +224,7 @@ async function redigerOppgave(o, kolonne = 'gjore', forslag = {}) {
 /* ================= Prosjekter ================= */
 async function visProsjekter() {
   if (!await plHent()) return;
-  const liste = [...PL.prosjekter].sort((a, b) => a.rekkefolge - b.rekkefolge);   // rekkefølgen lærerne har satt
+  const liste = PL.prosjekter;   // allerede sortert (plSortert)
   // piler for lærerne: første/siste regnes innenfor prosjektets egen gruppe
   const iGruppe = p => liste.filter(x => x.gruppeId === p.gruppeId);
   const piler = PL.erLaerer;
@@ -229,7 +232,7 @@ async function visProsjekter() {
     return `<span class="pl-piler"><button class="lenkeknapp" data-flytt="opp" data-id="${p.id}" ${i ? '' : 'disabled'} title="Flytt opp">▲</button><button class="lenkeknapp" data-flytt="ned" data-id="${p.id}" ${i < g.length - 1 ? '' : 'disabled'} title="Flytt ned">▼</button></span>`; };
   const aktive = PL.prosjekter.filter(p => p.status !== 'Ferdig');
   const tomTekst = PL.kanLage ? 'Ingen prosjekter ennå. Lag det første med «+ Nytt prosjekt».' : 'Du er ikke med i noen gruppe ennå.';
-  $('#innhold').innerHTML = sidehode('Prosjekter', `${aktive.length} aktive · ${PL.prosjekter.length - aktive.length} ferdige`, plVerktoy(PL.kanLage && (PL.erLaerer || !plgValg || plgValg === PL.minGruppe) ? '<button class="btn" id="nytt">+ Nytt prosjekt</button>' : '')) + plTopp() +
+  $('#innhold').innerHTML = sidehode('Prosjekter', `${aktive.length} aktive · ${PL.prosjekter.length - aktive.length} ferdige`, plVerktoy((PL.erLaerer && liste.length > 1 ? '<button class="btn sek" id="sorter" title="Sett rekkefølgen tilbake til standard: tall stigende (000, 001 …), så a–å">Sorter etter navn</button>' : '') + (PL.kanLage && (PL.erLaerer || !plgValg || plgValg === PL.minGruppe) ? '<button class="btn" id="nytt">+ Nytt prosjekt</button>' : ''))) + plTopp() +
     `<div class="grid"><div class="kort s12 lilla">${liste.length ? `<div class="w-tabell"><table><thead><tr>${piler ? '<th style="width:44px" title="Rekkefølge"></th>' : ''}<th>Prosjekt</th><th>Gruppe</th><th>Laget av</th><th>Ansvarlig</th><th>Start</th><th>Frist</th><th>Fremdrift</th><th>Status</th><th></th></tr></thead><tbody>
       ${liste.map(p => `<tr class="klikk" data-p="${p.id}" style="cursor:pointer">${piler ? `<td>${pil(p)}</td>` : ''}<td><b><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${prosjektFarge(p)};margin-right:8px"></span>${esc(p.navn)}</b>${plLaas(p.id)}${p.beskrivelse ? `<div class="smaa" style="margin-top:3px">${esc(p.beskrivelse.slice(0, 90))}${p.beskrivelse.length > 90 ? '…' : ''}</div>` : ''}</td>
         <td>${esc(plGruppeNavn(p.gruppeId))}</td><td class="smaa">${esc(p.avNavn || '–')}${p.avLaerer ? ' (lærer)' : ''}</td><td>${esc(personNavn(p.ansvarlig) || '–')}</td><td>${visDato(p.start)}</td><td>${fristTekst(p.frist, p.status === 'Ferdig')}</td>
@@ -238,6 +241,11 @@ async function visProsjekter() {
     </tbody></table></div>` : `<div class="tom">${tomTekst}</div>`}</div></div>`;
   plKoblTopp(visProsjekter);
   const n = $('#nytt'); if (n) n.onclick = () => redigerProsjekt(null);
+  const so = $('#sorter'); if (so) so.onclick = async () => {
+    const hva = plgValg ? `prosjektene i ${plGruppeNavn(plgValg)}` : 'prosjektene i alle gruppene dine';
+    if (!await bekreft(`Sortere ${hva} etter navn (tall stigende, så a–å)? Rekkefølgen du har satt med pilene, blir erstattet.`, { ja: 'Sorter' })) return;
+    if (await prov(() => post('/prosjekter/sorter', { gruppeId: plgValg || '' }))) { toast('Prosjektene er sortert etter navn.'); visProsjekter(); }
+  };
   $$('[data-flytt]').forEach(b => b.onclick = async e => {
     e.stopPropagation();
     if (await prov(() => post(`/prosjekter/${b.dataset.id}/flytt`, { retning: b.dataset.flytt }))) visProsjekter();
@@ -319,7 +327,7 @@ async function visOppgavetavle() {
 /* Tegner prosjekter med oppgavene under. Stolpene kan dras (flytt) eller strekkes i kantene. */
 function gantt(el, prosjekter) {
   const rader = [];
-  [...prosjekter].sort((a, b) => a.rekkefolge - b.rekkefolge).forEach(p => {
+  plSortert(prosjekter).forEach(p => {
     rader.push({ type: 'p', p, start: p.start, slutt: p.frist });
     PL.oppgaver.filter(o => o.prosjektId === p.id).sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9'))
       .forEach(o => rader.push({ type: 'o', o, p, start: oppgStart(o), slutt: oppgSlutt(o) }));

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 13;
+const SKJEMA_VERSJON = 14;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -290,6 +290,13 @@ function apneDb(dataMappe) {
     const alle = db.prepare("SELECT id FROM prosjekter ORDER BY (status = 'Ferdig'), COALESCE(NULLIF(frist, ''), '9'), navn COLLATE NOCASE").all();
     const sett = db.prepare('UPDATE prosjekter SET rekkefolge = ? WHERE id = ?');
     alle.forEach((p, i) => sett.run(i + 1, p.id));
+  }
+  // --- versjon 14: standardrekkefølge per gruppe etter navn (tall stigende, så a–å)
+  if (Number(db.prepare("SELECT verdi FROM meta WHERE nokkel = 'skjema'").get()?.verdi || 0) < 14) {
+    const sort = new Intl.Collator('nb', { numeric: true, sensitivity: 'base' });
+    const sett = db.prepare('UPDATE prosjekter SET rekkefolge = ? WHERE id = ?');
+    for (const { gruppe_id } of db.prepare('SELECT DISTINCT gruppe_id FROM prosjekter').all())
+      db.prepare('SELECT id, navn FROM prosjekter WHERE gruppe_id = ?').all(gruppe_id).sort((a, b) => sort.compare(a.navn, b.navn)).forEach((p, i) => sett.run(i + 1, p.id));
   }
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
