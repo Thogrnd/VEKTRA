@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SKJEMA_VERSJON = 12;
+const SKJEMA_VERSJON = 13;
 
 function apneDb(dataMappe) {
   fs.mkdirSync(dataMappe, { recursive: true });
@@ -284,6 +284,13 @@ function apneDb(dataMappe) {
     CREATE INDEX IF NOT EXISTS hms_kontroller_gruppe ON hms_kontroller(gruppe_id);
   `);
   if (!kolonner('avvik').includes('kontroll_id')) db.exec('ALTER TABLE avvik ADD COLUMN kontroll_id TEXT;');
+  // --- versjon 13: lærerne bestemmer rekkefølgen på prosjektene. Startverdi = slik lista var sortert (aktive først, så frist).
+  if (!kolonner('prosjekter').includes('rekkefolge')) {
+    db.exec('ALTER TABLE prosjekter ADD COLUMN rekkefolge INTEGER NOT NULL DEFAULT 0;');
+    const alle = db.prepare("SELECT id FROM prosjekter ORDER BY (status = 'Ferdig'), COALESCE(NULLIF(frist, ''), '9'), navn COLLATE NOCASE").all();
+    const sett = db.prepare('UPDATE prosjekter SET rekkefolge = ? WHERE id = ?');
+    alle.forEach((p, i) => sett.run(i + 1, p.id));
+  }
   db.prepare('INSERT INTO meta (nokkel, verdi) VALUES (?, ?) ON CONFLICT(nokkel) DO UPDATE SET verdi = excluded.verdi').run('skjema', String(SKJEMA_VERSJON));
   return db;
 }

@@ -610,7 +610,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
   // Elever lager, endrer og sletter prosjekter i sin egen gruppe. Lærerens prosjekter kan de endre, men ikke slette.
   const lagetAvLaerer = (p) => { const r = p.av && db.prepare('SELECT rolle FROM brukere WHERE id = ?').get(p.av)?.rolle; return r === 'laerer' || r === 'admin'; };
   const kanSletteProsjekt = (meg, p) => erLaerer(meg) || !lagetAvLaerer(p);
-  const prosjektUt = (p, meg) => ({ id: p.id, gruppeId: p.gruppe_id, navn: p.navn, beskrivelse: p.beskrivelse, ansvarlig: p.ansvarlig || '', start: p.start, frist: p.frist, status: p.status, opprettet: p.opprettet, endret: p.endret,
+  const prosjektUt = (p, meg) => ({ id: p.id, gruppeId: p.gruppe_id, navn: p.navn, beskrivelse: p.beskrivelse, ansvarlig: p.ansvarlig || '', start: p.start, frist: p.frist, status: p.status, opprettet: p.opprettet, endret: p.endret, rekkefolge: p.rekkefolge,
     av: p.av || '', avNavn: p.av ? (db.prepare('SELECT navn FROM brukere WHERE id = ?').get(p.av)?.navn || '') : '', avLaerer: lagetAvLaerer(p),
     kanEndre: meg ? !!serProsjekt(meg, p) : false, kanSlette: meg ? !!serProsjekt(meg, p) && kanSletteProsjekt(meg, p) : false });
   const oppgaveUt = (o) => ({ id: o.id, prosjektId: o.prosjekt_id, tittel: o.tittel, beskrivelse: o.beskrivelse, ansvarlig: o.ansvarlig || '', start: o.start, frist: o.frist, kolonne: o.kolonne, fremdrift: o.fremdrift, risikoId: o.risiko_id || '', endret: o.endret });
@@ -640,7 +640,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     }
   }
   rute('GET', '/api/prosjekter', ({ meg }) => {
-    let liste = db.prepare('SELECT * FROM prosjekter ORDER BY navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, p) || lesGruppe(meg, p.gruppe_id));
+    let liste = db.prepare('SELECT * FROM prosjekter ORDER BY rekkefolge, navn COLLATE NOCASE').all().filter(p => serProsjekt(meg, p) || lesGruppe(meg, p.gruppe_id));
     const valg = gruppeValg(meg);
     const ider = liste.map(p => p.id);
     const oppgaver = ider.length ? db.prepare(`SELECT * FROM oppgaver WHERE prosjekt_id IN (${ider.map(() => '?').join(',')}) ORDER BY opprettet`).all(...ider) : [];
@@ -680,7 +680,7 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     if (erLaerer(meg)) { gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe); }
     else gruppe = elevGruppe(meg);   // elever lager bare prosjekter i sin egen gruppe
     const v = lesProsjekt(b), id = A.nyId(), t = A.naa();
-    db.prepare('INSERT INTO prosjekter (id, gruppe_id, navn, beskrivelse, ansvarlig, start, frist, status, av, opprettet, endret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    db.prepare('INSERT INTO prosjekter (id, gruppe_id, navn, beskrivelse, ansvarlig, start, frist, status, av, opprettet, endret, rekkefolge) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(rekkefolge), 0) + 1 FROM prosjekter))')
       .run(id, gruppe, v.navn, v.beskrivelse, ansvarligOk(gruppe, b.ansvarlig), v.start, v.frist, v.status, meg.id, t, t);
     return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(id), meg);
   });
@@ -694,6 +694,23 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     db.prepare('UPDATE prosjekter SET gruppe_id = ?, navn = ?, beskrivelse = ?, ansvarlig = ?, start = ?, frist = ?, status = ?, endret = ? WHERE id = ?')
       .run(gruppe, v.navn, v.beskrivelse, ansvarlig, v.start, v.frist, v.status, A.naa(), g.id);
     return prosjektUt(db.prepare('SELECT * FROM prosjekter WHERE id = ?').get(g.id), meg);
+  });
+  // Lærerne flytter et prosjekt ett hakk opp eller ned blant prosjektene i samme gruppe
+  rute('POST', '/api/prosjekter/:id/flytt', async ({ req, meg, p }) => {
+    krevLaerer(meg);
+    const g = hentProsjekt(meg, p.id), b = await lesJson(req);
+    const retning = b.retning === 'opp' ? -1 : b.retning === 'ned' ? 1 : feil(400, 'Ugyldig retning.');
+    const liste = db.prepare('SELECT id, rekkefolge FROM prosjekter WHERE gruppe_id = ? ORDER BY rekkefolge, navn COLLATE NOCASE').all(g.gruppe_id);
+    const i = liste.findIndex(x => x.id === g.id), j = i + retning;
+    if (j < 0 || j >= liste.length) return { ok: true };
+    const [a, c] = [liste[i], liste[j]];
+    transaksjon(db, () => {
+      // byttes; har de lik verdi (gamle data), får de forskjellige
+      const ra = c.rekkefolge === a.rekkefolge ? a.rekkefolge + retning : c.rekkefolge;
+      db.prepare('UPDATE prosjekter SET rekkefolge = ? WHERE id = ?').run(ra, a.id);
+      db.prepare('UPDATE prosjekter SET rekkefolge = ? WHERE id = ?').run(a.rekkefolge, c.id);
+    });
+    return { ok: true };
   });
   rute('DELETE', '/api/prosjekter/:id', ({ meg, p }) => {
     const g = hentProsjekt(meg, p.id);

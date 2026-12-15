@@ -716,3 +716,17 @@ test('Læreren kan endre e-posten til en elev, men ikke til en som er i bruk', a
   assert.equal((await admin.patch('/api/elever/' + b.id, { epost: 'ikke-en-adresse' })).status, 400);
   assert.equal((await admin.patch('/api/elever/' + a.id, { epost: 'ny.adresse@ofk.no' })).status, 200);   // samme adresse på seg selv er greit
 });
+
+test('Lærerne endrer rekkefølgen på prosjektene innenfor en gruppe', async () => {
+  const g = (await admin.post('/api/klasser', { navn: 'Rekkefølgegruppe' })).data;
+  const nye = [];
+  for (const n of ['Første', 'Andre', 'Tredje']) nye.push((await admin.post('/api/prosjekter', { navn: n, gruppeId: g.id })).data);
+  const rekke = async () => (await admin.get('/api/prosjekter')).data.prosjekter.filter(p => p.gruppeId === g.id).map(p => p.navn);
+  assert.deepEqual(await rekke(), ['Første', 'Andre', 'Tredje']);   // nye legges nederst
+  assert.equal((await admin.post(`/api/prosjekter/${nye[2].id}/flytt`, { retning: 'opp' })).status, 200);
+  assert.deepEqual(await rekke(), ['Første', 'Tredje', 'Andre']);
+  await admin.post(`/api/prosjekter/${nye[0].id}/flytt`, { retning: 'opp' });   // øverst allerede: ingen endring
+  await admin.post(`/api/prosjekter/${nye[0].id}/flytt`, { retning: 'ned' });
+  assert.deepEqual(await rekke(), ['Tredje', 'Første', 'Andre']);
+  assert.equal((await admin.post(`/api/prosjekter/${nye[0].id}/flytt`, { retning: 'sidelengs' })).status, 400);
+});

@@ -221,19 +221,29 @@ async function redigerOppgave(o, kolonne = 'gjore', forslag = {}) {
 /* ================= Prosjekter ================= */
 async function visProsjekter() {
   if (!await plHent()) return;
-  const liste = [...PL.prosjekter].sort((a, b) => (a.status === 'Ferdig') - (b.status === 'Ferdig') || (a.frist || '9').localeCompare(b.frist || '9'));
+  const liste = [...PL.prosjekter].sort((a, b) => a.rekkefolge - b.rekkefolge);   // rekkefølgen lærerne har satt
+  // piler for lærerne: første/siste regnes innenfor prosjektets egen gruppe
+  const iGruppe = p => liste.filter(x => x.gruppeId === p.gruppeId);
+  const piler = PL.erLaerer;
+  const pil = p => { if (!p.kanEndre) return ''; const g = iGruppe(p), i = g.indexOf(p);
+    return `<span class="pl-piler"><button class="lenkeknapp" data-flytt="opp" data-id="${p.id}" ${i ? '' : 'disabled'} title="Flytt opp">▲</button><button class="lenkeknapp" data-flytt="ned" data-id="${p.id}" ${i < g.length - 1 ? '' : 'disabled'} title="Flytt ned">▼</button></span>`; };
   const aktive = PL.prosjekter.filter(p => p.status !== 'Ferdig');
   const tomTekst = PL.kanLage ? 'Ingen prosjekter ennå. Lag det første med «+ Nytt prosjekt».' : 'Du er ikke med i noen gruppe ennå.';
   $('#innhold').innerHTML = sidehode('Prosjekter', `${aktive.length} aktive · ${PL.prosjekter.length - aktive.length} ferdige`, plVerktoy(PL.kanLage && (PL.erLaerer || !plgValg || plgValg === PL.minGruppe) ? '<button class="btn" id="nytt">+ Nytt prosjekt</button>' : '')) + plTopp() +
-    `<div class="grid"><div class="kort s12 lilla">${liste.length ? `<div class="w-tabell"><table><thead><tr><th>Prosjekt</th><th>Gruppe</th><th>Laget av</th><th>Ansvarlig</th><th>Start</th><th>Frist</th><th>Fremdrift</th><th>Status</th><th></th></tr></thead><tbody>
-      ${liste.map(p => `<tr class="klikk" data-p="${p.id}" style="cursor:pointer"><td><b><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${prosjektFarge(p)};margin-right:8px"></span>${esc(p.navn)}</b>${plLaas(p.id)}${p.beskrivelse ? `<div class="smaa" style="margin-top:3px">${esc(p.beskrivelse.slice(0, 90))}${p.beskrivelse.length > 90 ? '…' : ''}</div>` : ''}</td>
+    `<div class="grid"><div class="kort s12 lilla">${liste.length ? `<div class="w-tabell"><table><thead><tr>${piler ? '<th style="width:44px" title="Rekkefølge"></th>' : ''}<th>Prosjekt</th><th>Gruppe</th><th>Laget av</th><th>Ansvarlig</th><th>Start</th><th>Frist</th><th>Fremdrift</th><th>Status</th><th></th></tr></thead><tbody>
+      ${liste.map(p => `<tr class="klikk" data-p="${p.id}" style="cursor:pointer">${piler ? `<td>${pil(p)}</td>` : ''}<td><b><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${prosjektFarge(p)};margin-right:8px"></span>${esc(p.navn)}</b>${plLaas(p.id)}${p.beskrivelse ? `<div class="smaa" style="margin-top:3px">${esc(p.beskrivelse.slice(0, 90))}${p.beskrivelse.length > 90 ? '…' : ''}</div>` : ''}</td>
         <td>${esc(plGruppeNavn(p.gruppeId))}</td><td class="smaa">${esc(p.avNavn || '–')}${p.avLaerer ? ' (lærer)' : ''}</td><td>${esc(personNavn(p.ansvarlig) || '–')}</td><td>${visDato(p.start)}</td><td>${fristTekst(p.frist, p.status === 'Ferdig')}</td>
         <td>${fremdriftBar(prosjektFremdrift(p), prosjektFarge(p))}</td><td>${st(p.status, P_STATUS_KL[p.status])}</td>
         <td><button class="lenkeknapp vis-oppg" data-p="${p.id}">Oppgaver (${PL.oppgaver.filter(o => o.prosjektId === p.id).length})</button></td></tr>`).join('')}
     </tbody></table></div>` : `<div class="tom">${tomTekst}</div>`}</div></div>`;
   plKoblTopp(visProsjekter);
   const n = $('#nytt'); if (n) n.onclick = () => redigerProsjekt(null);
+  $$('[data-flytt]').forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    if (await prov(() => post(`/prosjekter/${b.dataset.id}/flytt`, { retning: b.dataset.flytt }))) visProsjekter();
+  });
   $$('tr[data-p]').forEach(tr => tr.onclick = e => {
+    if (e.target.closest('.pl-piler')) return;
     if (e.target.closest('.vis-oppg') || !plKanEndre(tr.dataset.p)) { lpFilter = tr.dataset.p; huskLp(); gaaTil('oppgavetavle'); return; }
     redigerProsjekt(PL.prosjekter.find(p => p.id === tr.dataset.p));
   });
@@ -309,7 +319,7 @@ async function visOppgavetavle() {
 /* Tegner prosjekter med oppgavene under. Stolpene kan dras (flytt) eller strekkes i kantene. */
 function gantt(el, prosjekter) {
   const rader = [];
-  [...prosjekter].sort((a, b) => (a.start || '9').localeCompare(b.start || '9')).forEach(p => {
+  [...prosjekter].sort((a, b) => a.rekkefolge - b.rekkefolge).forEach(p => {
     rader.push({ type: 'p', p, start: p.start, slutt: p.frist });
     PL.oppgaver.filter(o => o.prosjektId === p.id).sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9'))
       .forEach(o => rader.push({ type: 'o', o, p, start: oppgStart(o), slutt: oppgSlutt(o) }));
