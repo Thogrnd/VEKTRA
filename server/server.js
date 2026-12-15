@@ -721,6 +721,31 @@ function lagServer({ dataMappe, github = hentFraGithub }) {
     transaksjon(db, () => nummerer(ider));
     return { ok: true };
   });
+  // Import av en ferdig liste: { gruppeId, prosjekter: [{ navn, oppgaver: [tittel, …] }] }. Lista leses i nettleseren.
+  rute('POST', '/api/prosjekter/import', async ({ req, meg }) => {
+    krevLaerer(meg);
+    const b = await lesJson(req);
+    const gruppe = finnGruppe(tekst(b.gruppeId, 40)); krevKlasse(meg, gruppe);
+    const liste = Array.isArray(b.prosjekter) ? b.prosjekter : [];
+    if (!liste.length) feil(400, 'Fant ingen prosjekter i lista.');
+    if (liste.length > 50) feil(400, 'Høyst 50 prosjekter per import.');
+    const rens = liste.map(x => ({ navn: tekst(x?.navn, 100), oppgaver: (Array.isArray(x?.oppgaver) ? x.oppgaver : []).map(o => tekst(o, 200)).filter(Boolean) }));
+    if (rens.some(x => !x.navn)) feil(400, 'Alle prosjektene må ha et navn.');
+    if (rens.some(x => x.oppgaver.length > 200)) feil(400, 'Høyst 200 oppgaver per prosjekt.');
+    let n = 0;
+    transaksjon(db, () => {
+      for (const x of rens) {
+        const id = A.nyId(), t = A.naa();
+        db.prepare("INSERT INTO prosjekter (id, gruppe_id, navn, beskrivelse, ansvarlig, start, frist, status, av, opprettet, endret) VALUES (?, ?, ?, '', NULL, '', '', 'Planlagt', ?, ?, ?)")
+          .run(id, gruppe, x.navn, meg.id, t, t);
+        plasserEtterNavn(id);
+        const inn = db.prepare("INSERT INTO oppgaver (id, prosjekt_id, tittel, beskrivelse, ansvarlig, start, frist, kolonne, fremdrift, risiko_id, av, opprettet, endret) VALUES (?, ?, ?, '', NULL, '', '', 'gjore', 0, NULL, ?, ?, ?)");
+        for (const o of x.oppgaver) { inn.run(A.nyId(), id, o, meg.id, t, t); n++; }
+        oppdaterProsjektStatus(id);
+      }
+    });
+    return { prosjekter: rens.length, oppgaver: n };
+  });
   // «Sorter etter navn»: setter gruppa (eller alle lærerens grupper) tilbake til standardrekkefølgen
   rute('POST', '/api/prosjekter/sorter', async ({ req, meg }) => {
     krevLaerer(meg);

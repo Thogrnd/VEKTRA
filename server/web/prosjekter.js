@@ -232,7 +232,7 @@ async function visProsjekter() {
     return `<span class="pl-piler"><button class="lenkeknapp" data-flytt="opp" data-id="${p.id}" ${i ? '' : 'disabled'} title="Flytt opp">▲</button><button class="lenkeknapp" data-flytt="ned" data-id="${p.id}" ${i < g.length - 1 ? '' : 'disabled'} title="Flytt ned">▼</button></span>`; };
   const aktive = PL.prosjekter.filter(p => p.status !== 'Ferdig');
   const tomTekst = PL.kanLage ? 'Ingen prosjekter ennå. Lag det første med «+ Nytt prosjekt».' : 'Du er ikke med i noen gruppe ennå.';
-  $('#innhold').innerHTML = sidehode('Prosjekter', `${aktive.length} aktive · ${PL.prosjekter.length - aktive.length} ferdige`, plVerktoy((PL.erLaerer && liste.length > 1 ? '<button class="btn sek" id="sorter" title="Sett rekkefølgen tilbake til standard: tall stigende (000, 001 …), så a–å">Sorter etter navn</button>' : '') + (PL.kanLage && (PL.erLaerer || !plgValg || plgValg === PL.minGruppe) ? '<button class="btn" id="nytt">+ Nytt prosjekt</button>' : ''))) + plTopp() +
+  $('#innhold').innerHTML = sidehode('Prosjekter', `${aktive.length} aktive · ${PL.prosjekter.length - aktive.length} ferdige`, plVerktoy((PL.erLaerer && PL.mineGrupper.length ? '<button class="btn sek" id="importer" title="Lim inn en liste med prosjekter og oppgaver">Importer liste</button>' : '') + (PL.erLaerer && liste.length > 1 ? '<button class="btn sek" id="sorter" title="Sett rekkefølgen tilbake til standard: tall stigende (000, 001 …), så a–å">Sorter etter navn</button>' : '') + (PL.kanLage && (PL.erLaerer || !plgValg || plgValg === PL.minGruppe) ? '<button class="btn" id="nytt">+ Nytt prosjekt</button>' : ''))) + plTopp() +
     `<div class="grid"><div class="kort s12 lilla">${liste.length ? `<div class="w-tabell"><table><thead><tr>${piler ? '<th style="width:44px" title="Rekkefølge"></th>' : ''}<th>Prosjekt</th><th>Gruppe</th><th>Laget av</th><th>Ansvarlig</th><th>Start</th><th>Frist</th><th>Fremdrift</th><th>Status</th><th></th></tr></thead><tbody>
       ${liste.map(p => `<tr class="klikk" data-p="${p.id}" style="cursor:pointer">${piler ? `<td>${pil(p)}</td>` : ''}<td><b><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${prosjektFarge(p)};margin-right:8px"></span>${esc(p.navn)}</b>${plLaas(p.id)}${p.beskrivelse ? `<div class="smaa" style="margin-top:3px">${esc(p.beskrivelse.slice(0, 90))}${p.beskrivelse.length > 90 ? '…' : ''}</div>` : ''}</td>
         <td>${esc(plGruppeNavn(p.gruppeId))}</td><td class="smaa">${esc(p.avNavn || '–')}${p.avLaerer ? ' (lærer)' : ''}</td><td>${esc(personNavn(p.ansvarlig) || '–')}</td><td>${visDato(p.start)}</td><td>${fristTekst(p.frist, p.status === 'Ferdig')}</td>
@@ -241,6 +241,7 @@ async function visProsjekter() {
     </tbody></table></div>` : `<div class="tom">${tomTekst}</div>`}</div></div>`;
   plKoblTopp(visProsjekter);
   const n = $('#nytt'); if (n) n.onclick = () => redigerProsjekt(null);
+  const im = $('#importer'); if (im) im.onclick = importerListe;
   const so = $('#sorter'); if (so) so.onclick = async () => {
     const hva = plgValg ? `prosjektene i ${plGruppeNavn(plgValg)}` : 'prosjektene i alle gruppene dine';
     if (!await bekreft(`Sortere ${hva} etter navn (tall stigende, så a–å)? Rekkefølgen du har satt med pilene, blir erstattet.`, { ja: 'Sorter' })) return;
@@ -284,7 +285,7 @@ async function visOppgavetavle() {
   }
 
   if (lpVisning === 'liste') {
-    const liste = [...oppg].sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9'));
+    const liste = [...oppg].sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9') || plNavnSort.compare(a.tittel, b.tittel));
     inn.innerHTML = liste.length ? `<div class="w-tabell"><table><thead><tr><th>Oppgave</th><th>Prosjekt</th><th>Ansvarlig</th><th>Start</th><th>Slutt</th><th>Dager</th><th>Status</th><th>Fremdrift</th><th>Risiko før → etter</th></tr></thead><tbody>
       ${liste.map(o => { const p = PL.prosjekter.find(x => x.id === o.prosjektId); const kol = KOLONNER.find(k => k[0] === o.kolonne);
         return `<tr class="klikk" data-o="${o.id}" style="cursor:pointer"><td><b>${esc(o.tittel)}</b>${plLaas(o.prosjektId)}</td><td>${esc(p ? p.navn : '–')}</td><td>${esc(personNavn(o.ansvarlig) || '–')}</td><td>${visDato(o.start)}</td>
@@ -296,7 +297,7 @@ async function visOppgavetavle() {
   }
 
   inn.innerHTML = `<div class="kanban">${KOLONNER.map(([k, navn, f]) => {
-    const her = oppg.filter(o => o.kolonne === k).sort((a, b) => (oppgSlutt(a) || '9').localeCompare(oppgSlutt(b) || '9'));
+    const her = oppg.filter(o => o.kolonne === k).sort((a, b) => (oppgSlutt(a) || '9').localeCompare(oppgSlutt(b) || '9') || plNavnSort.compare(a.tittel, b.tittel));
     return `<div class="kol" data-kol="${k}"><h4><span>${navn}</span><span>${her.length}</span></h4>
       ${her.map(o => { const p = PL.prosjekter.find(x => x.id === o.prosjektId); return `<div class="oppg" draggable="${plKanEndre(o.prosjektId)}" data-o="${o.id}" style="--kc:${p ? prosjektFarge(p) : f}">
         ${esc(o.tittel)}${plLaas(o.prosjektId)}<small>${esc(p ? p.navn : '')}${o.ansvarlig ? ' · ' + esc(personNavn(o.ansvarlig)) : ''}</small>
@@ -329,7 +330,7 @@ function gantt(el, prosjekter) {
   const rader = [];
   plSortert(prosjekter).forEach(p => {
     rader.push({ type: 'p', p, start: p.start, slutt: p.frist });
-    PL.oppgaver.filter(o => o.prosjektId === p.id).sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9'))
+    PL.oppgaver.filter(o => o.prosjektId === p.id).sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9') || plNavnSort.compare(a.tittel, b.tittel))
       .forEach(o => rader.push({ type: 'o', o, p, start: oppgStart(o), slutt: oppgSlutt(o) }));
   });
   const datoer = rader.flatMap(r => [r.start, r.slutt]).filter(Boolean);
@@ -492,7 +493,7 @@ function skrivUtTidsplan(v) {
       <td class="tp-spor" style="${rutenett}">${stolpe(p.start, p.frist, `background:linear-gradient(90deg,#9a9a9a ${frem}%,#e4e4e4 ${frem}%);border:1px solid #888`, `${frem} %`)}${dagLinje}</td></tr>`;
     if (!v.oppgaver) return;
     PL.oppgaver.filter(o => o.prosjektId === p.id).filter(o => !v.bare || iPerioden(oppgStart(o), oppgSlutt(o)))
-      .sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9'))
+      .sort((a, b) => (oppgStart(a) || '9').localeCompare(oppgStart(b) || '9') || plNavnSort.compare(a.tittel, b.tittel))
       .forEach(o => {
         rader += `<tr><td class="tp-inn">${esc(o.tittel)}</td>${ansvKol ? `<td>${esc(personNavn(o.ansvarlig) || '')}</td>` : ''}
           <td class="tp-spor" style="${rutenett}">${stolpe(oppgStart(o), oppgSlutt(o), `background:${KOL_FARGE[o.kolonne] || '#5b8cff'}${o.kolonne === 'ferdig' ? ';opacity:.6' : ''}`, o.kolonne === 'pagar' ? oppgFremdrift(o) + ' %' : '')}${dagLinje}</td></tr>`;
@@ -520,7 +521,7 @@ const utFrem = (o) => `<div style="display:flex;align-items:center;gap:6px"><div
 function skrivUtTavle(oppg) {
   plSkrivUt(`<h1>Oppgavetavle</h1><div class="meta">${esc(lpUtvalg())} · ${oppg.length} oppgaver · skrevet ut ${visDato(idag())}</div>
     <div class="ut-tavle">${KOLONNER.map(([k, navn]) => {
-      const her = oppg.filter(o => o.kolonne === k).sort((a, b) => (oppgSlutt(a) || '9').localeCompare(oppgSlutt(b) || '9'));
+      const her = oppg.filter(o => o.kolonne === k).sort((a, b) => (oppgSlutt(a) || '9').localeCompare(oppgSlutt(b) || '9') || plNavnSort.compare(a.tittel, b.tittel));
       return `<div class="ut-kol"><div class="ut-kolhode" style="border-color:${KOL_FARGE[k]}">${navn} (${her.length})</div>
         ${her.map(o => { const p = PL.prosjekter.find(x => x.id === o.prosjektId); return `<div class="ut-lapp" style="border-left-color:${p ? prosjektFarge(p) : KOL_FARGE[k]}">
           <b>${esc(o.tittel)}</b><div class="ut-smaa">${esc(p ? p.navn : '')}${o.ansvarlig ? ' · ' + esc(personNavn(o.ansvarlig)) : ''}</div>
@@ -543,4 +544,57 @@ function plSkrivUt(html, { staaende = false } = {}) {
   so.textContent = `@media print{@page{size:A4 ${staaende ? 'portrait' : 'landscape'};margin:10mm}}`;
   window.addEventListener('afterprint', () => { so.textContent = ''; }, { once: true });
   kkUtskrift(html);
+}
+
+/* ================= Importer liste (lærere) =================
+   «010 – Planlegging og forberedelser»          → nytt prosjekt (teksten som den er)
+   «011 [tab] Gjennomgang av prosjekt … [tab] 2 t» → oppgave «011 Gjennomgang av prosjekt …» i prosjektet over
+   «Totalt …», overskriftsrader, bildenavn og tomme linjer hoppes over. Timer tas ikke med. */
+function lesImportliste(tekstInn) {
+  const prosjekter = [], ukjente = [];
+  for (const raa of tekstInn.replace(/\r/g, '').split('\n')) {
+    const l = raa.replace(/ /g, ' ').trim();
+    if (!l || /^totalt\b/i.test(l) || /^nr\.?\s/i.test(l) || /\.(png|jpe?g|gif|webp)$/i.test(l)) continue;
+    const pm = l.match(/^(?:fase\s+)?(\d{1,4})\s*[–—-]\s*(.+)$/i);
+    if (pm) { prosjekter.push({ navn: `${pm[1]} – ${pm[2].trim()}`, oppgaver: [] }); continue; }
+    const om = l.match(/^(\d{1,4})[\t ]+(.+?)(?:[\t ]+\d+(?:[.,]\d+)?\s*(?:t|timer)\.?)?$/i);
+    if (om && prosjekter.length) { prosjekter[prosjekter.length - 1].oppgaver.push(`${om[1]} ${om[2].replace(/\t+/g, ' ').trim()}`); continue; }
+    ukjente.push(l);
+  }
+  return { prosjekter, ukjente };
+}
+function importerListe() {
+  const grupper = PL.mineGrupper;
+  const forvalg = (grupper.find(g => g.id === plgValg) || grupper[0]).id;
+  const m = modal(`<h2>Importer liste</h2>
+    <p class="smaa" style="line-height:1.5">Lim inn lista. En linje som «010 – Planlegging» blir et prosjekt, og linjene under den («011 &nbsp;Gjennomgang av … &nbsp;2 t») blir oppgaver i prosjektet. Linjer med «Totalt» hoppes over, og timene tas ikke med.</p>
+    <form id="imp">
+      <label class="felt"><span>Gruppe</span><select name="gruppe">${grupper.map(g => `<option value="${g.id}" ${g.id === forvalg ? 'selected' : ''}>${esc(g.navn)}</option>`).join('')}</select></label>
+      <label class="felt"><span>Liste</span><textarea name="liste" rows="10" placeholder="010 – Planlegging og forberedelser&#10;011&#9;Gjennomgang av prosjekt og arbeidstegninger&#9;2 t" style="font-family:monospace;font-size:12px"></textarea></label>
+      <div id="imp-forhand" class="smaa" style="margin:6px 0 4px;line-height:1.6">Lim inn lista for å se hva som blir laget.</div>
+      <div class="laasfeil" id="imp-feil"></div>
+      <div class="knapper"><button type="button" class="btn sek" data-avbryt>Avbryt</button><button class="btn" type="submit" disabled>Importer</button></div>
+    </form>`, { bred: true });
+  const f = $('#imp', m.el), knapp = $('button[type=submit]', f);
+  let lest = { prosjekter: [], ukjente: [] };
+  const vis = () => {
+    lest = lesImportliste(f.liste.value);
+    const n = lest.prosjekter.reduce((a, p) => a + p.oppgaver.length, 0);
+    $('#imp-forhand', m.el).innerHTML = lest.prosjekter.length
+      ? `<b>${lest.prosjekter.length} prosjekter og ${n} oppgaver</b> blir laget i ${esc(grupper.find(g => g.id === f.gruppe.value)?.navn || '')}:
+         <div style="max-height:180px;overflow:auto;margin-top:4px">${lest.prosjekter.map(p => `<div>• ${esc(p.navn)} <span class="smaa">(${p.oppgaver.length} oppgaver)</span></div>`).join('')}</div>
+         ${lest.ukjente.length ? `<div style="color:var(--orange);margin-top:6px">Disse linjene blir ikke tatt med: ${lest.ukjente.slice(0, 5).map(esc).join(' · ')}${lest.ukjente.length > 5 ? ` … (${lest.ukjente.length} i alt)` : ''}</div>` : ''}`
+      : (f.liste.value.trim() ? '<span style="color:var(--orange)">Fant ingen prosjekter. Hvert prosjekt må starte med et nummer og en strek, for eksempel «010 – Planlegging».</span>' : 'Lim inn lista for å se hva som blir laget.');
+    knapp.disabled = !lest.prosjekter.length;
+  };
+  f.liste.oninput = vis; f.gruppe.onchange = vis;
+  $('[data-avbryt]', m.el).onclick = m.lukk;
+  f.onsubmit = async e => {
+    e.preventDefault(); if (!lest.prosjekter.length) return;
+    knapp.disabled = true;
+    const r = await prov(() => post('/prosjekter/import', { gruppeId: f.gruppe.value, prosjekter: lest.prosjekter }), $('#imp-feil', m.el));
+    knapp.disabled = false;
+    if (!r) return;
+    m.lukk(); plgSett(f.gruppe.value); toast(`${r.prosjekter} prosjekter og ${r.oppgaver} oppgaver er lagt inn.`); visProsjekter();
+  };
 }

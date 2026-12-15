@@ -733,3 +733,16 @@ test('Prosjekter: standard rekkefølge etter navn (tall stigende, så a–å), l
   assert.equal((await admin.post('/api/prosjekter/sorter', { gruppeId: g.id })).status, 200);
   assert.deepEqual(await rekke(), ['002 Vegg', '005 Gulv', '010 Tak', 'Bod', 'Ås']);
 });
+
+test('Lærere importerer en liste med prosjekter og oppgaver i én gruppe', async () => {
+  const g = (await admin.post('/api/klasser', { navn: 'Importgruppe' })).data;
+  const liste = [{ navn: '020 – Fundament', oppgaver: ['021 Oppmåling', '022 Grunnmursviller'] }, { navn: '010 – Planlegging', oppgaver: ['011 Gjennomgang'] }];
+  const r = (await admin.post('/api/prosjekter/import', { gruppeId: g.id, prosjekter: liste })).data;
+  assert.deepEqual(r, { prosjekter: 2, oppgaver: 3 });
+  const d = (await admin.get('/api/prosjekter')).data;
+  const mine = d.prosjekter.filter(p => p.gruppeId === g.id).sort((a, b) => a.rekkefolge - b.rekkefolge);
+  assert.deepEqual(mine.map(p => p.navn), ['010 – Planlegging', '020 – Fundament']);
+  assert.deepEqual(d.oppgaver.filter(o => o.prosjektId === mine[1].id).map(o => o.tittel).sort(), ['021 Oppmåling', '022 Grunnmursviller']);
+  assert.equal((await admin.post('/api/prosjekter/import', { gruppeId: g.id, prosjekter: [] })).status, 400);
+  assert.equal((await admin.post('/api/prosjekter/import', { gruppeId: g.id, prosjekter: [{ navn: '', oppgaver: [] }] })).status, 400);
+});
